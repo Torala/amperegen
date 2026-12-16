@@ -1,0 +1,6 @@
+请解释 Python asyncio 中 TaskGroup 的异常处理机制，并给出一个包含超时和取消处理的可运行程序。
+Write a C++20 function that merges overlapping half-open intervals and explain its complexity. Include tests for adjacent and empty intervals.
+请用中文详细推导从 1 到 1000 所有能被 3 或 5 整除的整数之和，再给出一种循环验证方法。
+Generate a JSON array of 12 imaginary cities. Each object must contain id, city, country, population and two landmarks. Output JSON only.
+请为初学者写一段关于古代海上贸易的说明，依次讨论季风、航线、港口和商品，并用一个故事串联起来。
+A bakery makes bread and rolls. Explain how to formulate a linear programming model with two resource constraints and demonstrate a numeric solution.

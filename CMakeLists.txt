@@ -218,7 +218,7 @@ if(NOT AMPEREGEN_CPU_ONLY)
     add_executable(amperegen_test
         cpp/test_runner.cpp
     )
-    target_link_libraries(amperegen_test PRIVATE amperegen_core)
+    target_link_libraries(amperegen_test PRIVATE amperegen_core amperegen_tokenizer)
 
     # Production OpenAI-compatible HTTP server
     add_executable(amperegen
@@ -408,6 +408,7 @@ if(AMPEREGEN_BUILD_TESTS)
     # CPU-only unit tests (Qwen3/4 XML+JSON tool parser + Inkling-2 structured parser)
     add_executable(amperegen_unit_tests
         tests/test_tool_parser.cpp
+        tests/test_dflash_abba.cpp
     )
     target_include_directories(amperegen_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cpp)
     target_compile_options(amperegen_unit_tests PRIVATE ${AMPEREGEN_CXX_FLAGS})
