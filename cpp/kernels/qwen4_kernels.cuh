@@ -675,7 +675,8 @@ void qwen4_moe_nvfp4_decode_launch(
     int T,
     cudaStream_t stream,
     bool already_grouped = false,
-    bool all_normal_scales = false);
+    bool all_normal_scales = false,
+    bool narrow_w13 = false);
 
 // Fused 100%-GPU Grouped-MoE NVFP4 Tensor Core Prefill & Multi-Request Verify (T > 16).
 // 100% CUDA-graph safe (zero sync, zero D2H/H2D, zero BF16 weight dequant!).

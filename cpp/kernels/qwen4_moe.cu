@@ -3,6 +3,7 @@
 #include <cuda_fp16.h>
 #include <cmath>
 #include <cfloat>
+#include <type_traits>
 
 namespace amperegen {
 
@@ -2427,7 +2428,8 @@ void qwen4_moe_nvfp4_decode_launch(
     int T,
     cudaStream_t stream,
     bool already_grouped,
-    bool all_normal_scales
+    bool all_normal_scales,
+    bool narrow_w13
 ) {
     if (T <= 0) return;
     int total_slots = T * Qwen4Config::TOP_K;
@@ -2440,22 +2442,24 @@ void qwen4_moe_nvfp4_decode_launch(
             qwen4_moe_group_experts_kernel<<<1, 256, 0, stream>>>(
                 topk_ids, grp_expert, grp_count, grp_slots, total_slots);
         }
-        dim3 g13(Qwen4Config::MOE_INTER / 32, total_slots); // 16 x total_slots (BN=32, WARPS_N=2 x WARPS_K=4, 256 threads)
-        if (all_normal_scales) {
-            qwen4_nvfp4_w13_tc_kernel<true, 2, true><<<g13, 256, 0, stream>>>(
+        // Only vary N tiling. Both versions keep the same four-way K reduction.
+        auto grouped = [&](auto width, auto normal) {
+            constexpr int wn = decltype(width)::value;
+            constexpr bool fast = decltype(normal)::value;
+            dim3 g13(Qwen4Config::MOE_INTER / (16 * wn), total_slots);
+            qwen4_nvfp4_w13_tc_kernel<true, wn, fast><<<g13, 128 * wn, 0, stream>>>(
                 x, topk_ids, topk_weights, grp_expert, grp_count, grp_slots,
                 w13_u8, w13_scale, w13_scale2, mid_buf, total_slots);
-            qwen4_nvfp4_w2_tc_kernel<true, true><<<g2, 128, 0, stream>>>(
+            qwen4_nvfp4_w2_tc_kernel<true, fast><<<g2, 128, 0, stream>>>(
                 mid_buf, topk_ids, grp_expert, grp_count, grp_slots,
                 w2_u8, w2_scale, w2_scale2, partial_out_buf, total_slots);
-        } else {
-            qwen4_nvfp4_w13_tc_kernel<true, 2, false><<<g13, 256, 0, stream>>>(
-                x, topk_ids, topk_weights, grp_expert, grp_count, grp_slots,
-                w13_u8, w13_scale, w13_scale2, mid_buf, total_slots);
-            qwen4_nvfp4_w2_tc_kernel<true, false><<<g2, 128, 0, stream>>>(
-                mid_buf, topk_ids, grp_expert, grp_count, grp_slots,
-                w2_u8, w2_scale, w2_scale2, partial_out_buf, total_slots);
-        }
+        };
+        auto launch = [&](auto width) {
+            if (all_normal_scales) grouped(width, std::true_type{});
+            else grouped(width, std::false_type{});
+        };
+        if (narrow_w13) launch(std::integral_constant<int, 1>{});
+        else launch(std::integral_constant<int, 2>{});
     } else {
         dim3 g13(Qwen4Config::MOE_INTER / 16, total_slots); // 32 x total_slots (BN=16, WARPS_N=1 x WARPS_K=4, 128 threads)
         if (all_normal_scales) {

@@ -1452,6 +1452,8 @@ __global__ void qwen4_ple_ngram_gather_decode_verify_kernel(
             ple_tok_hist_inter[((size_t)b * q_len + qi) * 2 + 1] = prev1;
         }
     }
+    // Finish reading the previous pair in all eight warps before warp 0 updates it.
+    if (commit_inplace) __syncthreads();
     if (commit_inplace && tid == 0) {
         ple_tok_hist[slot * 2 + 0] = prev0;
         ple_tok_hist[slot * 2 + 1] = prev1;

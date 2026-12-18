@@ -70,6 +70,9 @@ int main(int argc, char** argv) {
         else if (a == "--draft-bf16") cfg.draft_fp8 = false;
         else if (a == "--bf16-lm-draft") cfg.fp8_lm_draft = false;
         else if (a == "--no-cuda-graph") cfg.enable_cuda_graph = false;
+        else if (a == "--q4-compact-verify") cfg.q4_compact_verify = true;
+        else if (a == "--q4-w13-bn16") cfg.q4_narrow_w13 = true;
+        else if (a == "--trace-generated-ids") cfg.trace_generated_ids = true;
         else if (a == "--no-auto-truncate") cfg.allow_auto_truncate = false;
         else if (a == "-h" || a == "--help") {
             printf("amperegen — Bare-metal C++20/CUDA inference engine (sm_80+: Qwen4-35B-A3B-NVFP4, Qwen3.8-27B + DFlash2, Inkling-2-Mini)\n"
@@ -90,6 +93,9 @@ int main(int argc, char** argv) {
                    "  --block-size N              Speculative block size (Qwen4 MTP: 2..8 default 4; Qwen4/Qwen3.8 DFlash2 & Inkling2: 2..8 default 8)\n"
                    "  --kv-pool-gb GB|auto        FP8 KV cache pool size in GB (supports decimals or 'auto'; default: 18 on >=48GB, auto on <48GB)\n"
                    "  --prefix-cache-slots N      Hybrid prefix cache slots in VRAM (default: 24 on >=48GB, 4 on <48GB, 0=off)\n"
+                   "  --q4-compact-verify         Experimental Qwen4 greedy blocks at B=2/3/4 capped at 4/2/2\n"
+                   "  --q4-w13-bn16              Test 128-thread Qwen4 small-batch grouped MoE W13\n"
+                   "  --trace-generated-ids       Loopback-only diagnostic output in stream usage\n"
                    "  --no-spec                   Disable speculative decoding\n"
                    "  --draft-bf16                Keep draft weights in BF16 instead of FP8\n"
                    "  --bf16-lm-draft             Use BF16 lm_head for draft instead of FP8\n"
@@ -100,6 +106,10 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (cfg.trace_generated_ids && host != "127.0.0.1") {
+        fprintf(stderr, "--trace-generated-ids requires --host 127.0.0.1\n");
+        return 2;
+    }
     if (!explicit_served_name) {
         std::string p = cfg.model_dir;
         while (p.size() > 1 && p.back() == '/') p.pop_back();

@@ -119,6 +119,9 @@ struct EngineConfig {
     bool draft_fp8 = true;     // 100% lossless for target!
     bool fp8_lm_draft = true;  // 100% lossless for target!
     bool enable_cuda_graph = true;
+    bool q4_compact_verify = false;
+    bool q4_narrow_w13 = false;
+    bool trace_generated_ids = false;
     size_t kv_pool_bytes = 18ULL * 1024 * 1024 * 1024; // ~589K FP8 KV tokens on 64GB (auto-sized on <48GB)
     int prefix_cache_slots = 24; // Hybrid KV + GDN/SWA + draft cached prefix checkpoints in VRAM (0 = disabled)
     int decode_log_interval = 40; // SGLang-style periodic decode telemetry log interval (steps)

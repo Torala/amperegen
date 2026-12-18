@@ -185,6 +185,7 @@ public:
     Qwen4Weights weights;
     Qwen4StatePools pools;
     Qwen4Workspace ws;
+    bool narrow_w13 = false;
     int dflash_capture_layers[Qwen4Config::DFLASH_NUM_CAPTURE_LAYERS] = {20, 24, 28, 32, 36};
 
     void set_dflash_capture_layers(const int* target_layer_ids, int count) {

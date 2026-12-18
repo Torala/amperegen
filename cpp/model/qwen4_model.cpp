@@ -512,7 +512,8 @@ void Qwen4Model::run_moe_layer(
               mw.w13_u8, mw.w13_scale, mw.w13_scale2,
               mw.w2_u8, mw.w2_scale, mw.w2_scale2,
               ws.moe_mid, ws.moe_partial_f32, ws.moe_grp_buf,
-              nullptr, T, stream, /*already_grouped=*/true, mw.all_normal_scales);
+              nullptr, T, stream, /*already_grouped=*/true, mw.all_normal_scales,
+              force_decode_kernel && narrow_w13);
           Q4_PROF_END(prof ? &prof->moe_nvfp4_ms : nullptr); }
 
         { Q4_PROF_BEGIN(prof ? &prof->moe_shared_ms : nullptr, stream);

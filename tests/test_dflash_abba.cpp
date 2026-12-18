@@ -1,4 +1,5 @@
 #include "bench/dflash_abba.hpp"
+#include "scheduler/qwen4_policy.hpp"
 #include <gtest/gtest.h>
 #include <sstream>
 
@@ -54,4 +55,30 @@ TEST(DFlashAbba, ControlUsesBaselineAndPairsBothDirections) {
     EXPECT_NE(out.str().find("arm=control b=3000.000000 c=4000.000000"), std::string::npos);
     EXPECT_NE(out.str().find("arm=control b=6000.000000 c=5000.000000"), std::string::npos);
     EXPECT_NE(out.str().find("arm=control us=4500.000000"), std::string::npos);
+}
+
+TEST(Qwen4Policy, GreedyVerifyWidth) {
+    using amperegen::q4_verify_width;
+    for (int b : {2,4,6,8}) {
+        for (int n=1; n<=16; ++n) {
+            EXPECT_EQ(q4_verify_width(b,n,false,true), b);
+            EXPECT_EQ(q4_verify_width(b,n,true,false), b);
+            const int w = q4_verify_width(b,n,true,true);
+            EXPECT_EQ(w, n==2 ? std::min(b,4) : (n==3 || n==4) ? 2 : b);
+        }
+    }
+}
+
+TEST(Qwen4Policy, LongPrefillAtUnalignedOffsets) {
+    for (int n : {65535,65536,65537,84829,84841}) {
+        for (int off : {0,257,65533}) {
+            while (off<n) {
+                int step=amperegen::q4_prefill_limit(std::min(4096,n-off),off);
+                ASSERT_GT(step,0);
+                ASSERT_LE(step, off>=65536 ? 1024 : std::min(4096,65536-off));
+                off+=step;
+            }
+            EXPECT_EQ(off,n);
+        }
+    }
 }

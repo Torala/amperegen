@@ -1,4 +1,5 @@
 #include "scheduler/scheduler.hpp"
+#include "scheduler/qwen4_policy.hpp"
 #include "kernels/kernels.cuh"
 
 #include <algorithm>
@@ -42,6 +43,10 @@ inline std::string local_timestamp() {
 
 void Scheduler::init(const EngineConfig& config) {
     cfg = config;
+    if (cfg.max_running_requests < 1 || cfg.max_running_requests > MAX_BS ||
+        cfg.chunked_prefill_size < 1) {
+        throw std::runtime_error("Expected 1..16 running requests and a positive prefill chunk size");
+    }
     detected_gpus_ = enumerate_gpus(/*query_free_vram=*/false);
 
     auto q4_probe = probe_qwen4_checkpoint(cfg.model_dir);
@@ -72,6 +77,7 @@ void Scheduler::init(const EngineConfig& config) {
         } else {
             cfg.block_size = 1;
         }
+        qwen4.narrow_w13 = cfg.q4_narrow_w13;
         qwen4.init_context();
         qwen4.load_weights(cfg.model_dir, cfg.ple_offload, cfg.embed_offload, cfg.dense_fp8);
 
@@ -437,7 +443,7 @@ void Scheduler::init(const EngineConfig& config) {
 
     CUDA_CHECK(cudaMallocHost(&h_bt_, (size_t)MAX_BS * max_blocks_per_seq_ * sizeof(int32_t)));
     CUDA_CHECK(cudaMallocHost(&h_slots_, (size_t)max_tok * sizeof(int32_t)));
-    CUDA_CHECK(cudaMallocHost(&h_meta_, (size_t)max_tok * 4 * sizeof(int32_t)));
+    CUDA_CHECK(cudaMallocHost(&h_meta_, (size_t)(max_tok * 2 + 4 * MAX_BS) * sizeof(int32_t)));
     CUDA_CHECK(cudaMallocHost(&h_out_, (size_t)MAX_BS * (cfg.block_size + 4) * sizeof(int32_t)));
 
     fprintf(stderr, "[scheduler] Ready (%s): max_running=%d ctx=%d spec=%s block_size=%d kv_blocks=%d (%d tokens) prefix_cache=%d slots\n",
@@ -1001,6 +1007,7 @@ void Scheduler::step_prefill_one(const std::shared_ptr<Request>& req, bool has_a
 
     // Adaptive chunk sizing when other requests are actively streaming decode tokens
     int max_chunk = cfg.chunked_prefill_size;
+    if (is_qwen4()) max_chunk = q4_prefill_limit(max_chunk, off);
     if (has_active_decode) {
         if (off >= 65536) max_chunk = std::min(max_chunk, 1024);
         else if (off >= 16384) max_chunk = std::min(max_chunk, 2048);
@@ -1231,6 +1238,9 @@ void Scheduler::step_decode_batch(const std::vector<std::shared_ptr<Request>>& b
         ? (enable_qwen4_dflash_ || enable_qwen4_mtp_)
         : (is_inkling2() ? enable_inkling2_mtp_ : cfg.enable_dflash);
     int q_len = run_spec ? cfg.block_size : 1;
+    if (is_qwen4() && run_spec) {
+        q_len = q4_verify_width(q_len, B, cfg.q4_compact_verify, all_greedy);
+    }
 
     // Ensure KV blocks for q_len tokens for every request in batch
     for (int b = 0; b < B; ++b) {
@@ -1243,18 +1253,24 @@ void Scheduler::step_decode_batch(const std::vector<std::shared_ptr<Request>>& b
 
     // Pack host metadata
     int max_seq_hint = 0;
-    std::vector<int32_t> h_anchor(B), h_prefix(B), h_kv(B), h_ss(B), h_tok(B);
-    std::vector<int32_t> h_ctx_sl(B * q_len);
+    // Reuse pinned staging after the previous step's stream sync. Positions
+    // and context slots take B*q_len words each, then four B-word vectors.
+    auto* h_ctx_sl = h_meta_ + B * q_len;
+    auto* h_anchor = h_ctx_sl + B * q_len;
+    auto* h_prefix = h_anchor + B;
+    auto* h_kv = h_prefix + B;
+    auto* h_ss = h_kv + B;
+    int max_live_blocks = 0;
     for (int b = 0; b < B; ++b) {
         const auto& req = batch[b];
         h_anchor[b] = req->anchor_token;
-        h_tok[b] = req->anchor_token;
         h_prefix[b] = req->seq_len;
         h_kv[b] = req->seq_len + q_len;
         h_ss[b] = req->state_slot;
         max_seq_hint = std::max(max_seq_hint, h_kv[b]);
 
         int nb = (int)req->kv_blocks.size();
+        max_live_blocks = std::max(max_live_blocks, nb);
         std::memcpy(h_bt_ + (size_t)b * max_blocks_per_seq_, req->kv_blocks.data(), (size_t)nb * sizeof(int32_t));
 
         for (int k = 0; k < q_len; ++k) {
@@ -1267,10 +1283,19 @@ void Scheduler::step_decode_batch(const std::vector<std::shared_ptr<Request>>& b
     }
 
     // Copy metadata H2D
-    CUDA_CHECK(cudaMemcpyAsync(d_bt_, h_bt_, (size_t)B * max_blocks_per_seq_ * 4, cudaMemcpyHostToDevice, st));
+    // Preserve the captured row pitch. Attention only visits live blocks.
+    const size_t pitch = (size_t)max_blocks_per_seq_ * sizeof(int32_t);
+    const size_t width = (size_t)max_live_blocks * sizeof(int32_t);
+    if (!is_qwen4()) {
+        CUDA_CHECK(cudaMemcpyAsync(d_bt_, h_bt_, B * pitch, cudaMemcpyHostToDevice, st));
+    } else if (B == 1) {
+        CUDA_CHECK(cudaMemcpyAsync(d_bt_, h_bt_, width, cudaMemcpyHostToDevice, st));
+    } else {
+        CUDA_CHECK(cudaMemcpy2DAsync(d_bt_, pitch, h_bt_, pitch, width, B, cudaMemcpyHostToDevice, st));
+    }
     CUDA_CHECK(cudaMemcpyAsync(d_slots_, h_slots_, (size_t)B * q_len * 4, cudaMemcpyHostToDevice, st));
-    CUDA_CHECK(cudaMemcpyAsync(d_kvlen_, h_kv.data(), B * 4, cudaMemcpyHostToDevice, st));
-    CUDA_CHECK(cudaMemcpyAsync(d_sslots_, h_ss.data(), B * 4, cudaMemcpyHostToDevice, st));
+    CUDA_CHECK(cudaMemcpyAsync(d_kvlen_, h_kv, B * 4, cudaMemcpyHostToDevice, st));
+    CUDA_CHECK(cudaMemcpyAsync(d_sslots_, h_ss, B * 4, cudaMemcpyHostToDevice, st));
 
     // Bucketed QSA hint & graph key for Qwen4 (dense <= 2051 skips indexer completely;
     // dedicated buckets through 256K / 512K / 1M prevent stale-stride graph truncation!).
@@ -1291,12 +1316,12 @@ void Scheduler::step_decode_batch(const std::vector<std::shared_ptr<Request>>& b
             q4_bucket = 5; q4_seq_hint = std::max(Qwen4Config::MAX_POSITION_EMBEDDINGS, max_seq_hint);
         }
     }
-    const int graph_key = is_qwen4() ? (B * 6 + q4_bucket) : B;
+    const int graph_key = is_qwen4() ? ((B * 16 + q_len) * 6 + q4_bucket) : B;
 
     if (run_spec) {
-        CUDA_CHECK(cudaMemcpyAsync(d_anchor_, h_anchor.data(), B * 4, cudaMemcpyHostToDevice, st));
-        CUDA_CHECK(cudaMemcpyAsync(d_prefix_len_, h_prefix.data(), B * 4, cudaMemcpyHostToDevice, st));
-        CUDA_CHECK(cudaMemcpyAsync(d_ctx_slots_, h_ctx_sl.data(), (size_t)B * q_len * 4, cudaMemcpyHostToDevice, st));
+        CUDA_CHECK(cudaMemcpyAsync(d_anchor_, h_anchor, B * 4, cudaMemcpyHostToDevice, st));
+        CUDA_CHECK(cudaMemcpyAsync(d_prefix_len_, h_prefix, B * 4, cudaMemcpyHostToDevice, st));
+        CUDA_CHECK(cudaMemcpyAsync(d_ctx_slots_, h_ctx_sl, (size_t)B * q_len * 4, cudaMemcpyHostToDevice, st));
 
         if (!all_greedy) {
             std::vector<float> ts(B), tps(B), unifs((size_t)B * (q_len - 1));
@@ -1582,7 +1607,7 @@ void Scheduler::step_decode_batch(const std::vector<std::shared_ptr<Request>>& b
         }
     } else {
         // Standard 1-token-per-request decode (handles temperature > 0, top_k, top_p, or --no-spec)
-        CUDA_CHECK(cudaMemcpyAsync(d_tok_, h_tok.data(), B * 4, cudaMemcpyHostToDevice, st));
+        CUDA_CHECK(cudaMemcpyAsync(d_tok_, h_anchor, B * 4, cudaMemcpyHostToDevice, st));
         CUDA_CHECK(cudaMemcpyAsync(d_pos_, h_meta_, B * 4, cudaMemcpyHostToDevice, st));
 
         auto enqueue_dec = [&]() {

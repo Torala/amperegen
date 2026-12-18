@@ -717,6 +717,29 @@ TEST(Qwen4KernelTest, MoeGroupedNvfp4VerifyBm8FusedSharedAndL2PrefetchGraphSafe)
     CUDA_CHECK(cudaMemcpy(d_ids, h_ids.data(), h_ids.size() * 4, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_wts, h_wts.data(), h_wts.size() * 4, cudaMemcpyHostToDevice));
 
+    // Vary only the W13 tile. Exercise both scale paths and compare every
+    // intermediate BF16 and final FP32 partial, including repeated experts.
+    for (int rows : {2, 4, 6, 8}) {
+        for (bool fast : {false, true}) {
+            std::vector<uint16_t> ref_mid(rows * TOPK * INTER), alt_mid(ref_mid.size());
+            std::vector<float> ref_partial(rows * TOPK * H), alt_partial(ref_partial.size());
+            auto evaluate = [&](bool narrow, auto& mid, auto& partial) {
+                CUDA_CHECK(cudaMemsetAsync(d_mid, narrow ? 1 : 0, mid.size()*2, ctx.stream));
+                CUDA_CHECK(cudaMemsetAsync(d_partial, narrow ? 1 : 0, partial.size()*4, ctx.stream));
+                qwen4_moe_nvfp4_decode_launch(
+                    d_x, d_ids, d_wts, d_w13, d_w13_sc, d_w13_sc2, d_w2, d_w2_sc, d_w2_sc2,
+                    d_mid, d_partial, d_grp, nullptr, rows, ctx.stream, false, fast, narrow);
+                CUDA_CHECK(cudaStreamSynchronize(ctx.stream));
+                CUDA_CHECK(cudaMemcpy(mid.data(), d_mid, mid.size()*2, cudaMemcpyDeviceToHost));
+                CUDA_CHECK(cudaMemcpy(partial.data(), d_partial, partial.size()*4, cudaMemcpyDeviceToHost));
+            };
+            evaluate(false, ref_mid, ref_partial);
+            evaluate(true, alt_mid, alt_partial);
+            EXPECT_EQ(ref_mid, alt_mid);
+            EXPECT_EQ(ref_partial, alt_partial);
+        }
+    }
+
     // Reference: decode kernel + cuBLAS sh_gate + separate add_shared_gated
     qwen4_moe_nvfp4_decode_launch(
         d_x, d_ids, d_wts, d_w13, d_w13_sc, d_w13_sc2, d_w2, d_w2_sc, d_w2_sc2,
@@ -961,6 +984,47 @@ TEST(Qwen4KernelTest, ChunkedFp8QuantizeDequantAndMappedEmbed) {
     cudaFree(d_w_full);
     arena_chunked.release();
     arena_full.release();
+    ctx.destroy();
+}
+
+TEST(Qwen4KernelTest, PleInplaceHistoryMatchesVerify) {
+    std::string reason;
+    if (!has_supported_gpu(&reason)) GTEST_SKIP() << reason;
+    CudaContext ctx;
+    ctx.init();
+    constexpr int B = 4, dim = Qwen4Config::PLE_EMBED_DIM;
+    int32_t* meta;
+    int64_t* params;
+    uint8_t* table;
+    __nv_bfloat16* out;
+    CUDA_CHECK(cudaMalloc(&meta, 6 * B * sizeof(int32_t)));
+    CUDA_CHECK(cudaMalloc(&params, 35 * sizeof(int64_t)));
+    CUDA_CHECK(cudaMalloc(&table, 128 * 64));
+    CUDA_CHECK(cudaMalloc(&out, 2 * B * dim * 2));
+    int64_t p[35] = {1, 3, 5};
+    for (int i = 19; i < 35; ++i) p[i] = 64;
+    uint8_t entries[64][128];
+    for (int i = 0; i < 64; ++i) std::memset(entries[i], i, 128);
+    const int32_t m[4*B] = {10,20,30,40, 2,3,0,1, 1,2,3,4,5,6,7,8};
+    CUDA_CHECK(cudaMemcpy(meta, m, sizeof(m), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(params, p, sizeof(p), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(table, entries, sizeof(entries), cudaMemcpyHostToDevice));
+    for (bool commit : {false,true}) {
+        qwen4_ple_ngram_gather_decode_verify_launch(meta, meta+B, meta+2*B,
+            commit ? nullptr : meta+4*B, params, params+3, params+19, table, 1.f,
+            out + (commit ? B*dim : 0), B, 1, commit, ctx.stream);
+    }
+    CUDA_CHECK(cudaStreamSynchronize(ctx.stream));
+    std::vector<uint16_t> result(2 * B * dim);
+    CUDA_CHECK(cudaMemcpy(result.data(), out, result.size()*2, cudaMemcpyDeviceToHost));
+    EXPECT_TRUE(std::equal(result.begin(), result.begin()+B*dim, result.begin()+B*dim));
+    int32_t hist[2*B];
+    CUDA_CHECK(cudaMemcpy(hist, meta+2*B, sizeof(hist), cudaMemcpyDeviceToHost));
+    for (int i=0; i<B; ++i) {
+        EXPECT_EQ(hist[2*m[B+i]], m[2*B+2*m[B+i]+1]);
+        EXPECT_EQ(hist[2*m[B+i]+1], m[i]);
+    }
+    cudaFree(out); cudaFree(table); cudaFree(params); cudaFree(meta);
     ctx.destroy();
 }
 

@@ -446,6 +446,9 @@ void HttpServer::handle_server_info(int fd) {
     resp["model_path"] = sched_.cfg.model_dir;
     resp["served_model_name"] = sched_.cfg.served_model_name;
     resp["context_length"] = sched_.cfg.context_length;
+    resp["q4_compact_verify"] = sched_.cfg.q4_compact_verify;
+    resp["q4_w13_bn16"] = sched_.cfg.q4_narrow_w13;
+    resp["trace_generated_ids"] = sched_.cfg.trace_generated_ids;
     resp["max_running_requests"] = sched_.cfg.max_running_requests;
     resp["speculative_algorithm"] = sched_.spec_algorithm_name();
     resp["speculative_num_draft_tokens"] = (sched_.spec_algorithm_name() != "NONE") ? sched_.cfg.block_size : 0;
@@ -839,6 +842,12 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
             u["prompt_tokens"] = prompt_tokens;
             u["completion_tokens"] = (int)all_ids.size();
             u["total_tokens"] = prompt_tokens + (int)all_ids.size();
+            if (sched_.cfg.trace_generated_ids) {
+                Json::Array ids;
+                ids.reserve(all_ids.size());
+                for (int32_t id : all_ids) ids.emplace_back(id);
+                u["generated_ids"] = std::move(ids);
+            }
             fin["usage"] = std::move(u);
         }
         send_sse_chunk(fd, fin.dump());

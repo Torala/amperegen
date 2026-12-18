@@ -637,6 +637,8 @@ class OpenAIClient:
             "text_preview": full_text[:280],
             "content_text": "".join(content_parts)[:400],
         }
+        if usage and "generated_ids" in usage:
+            out["generated_ids"] = usage["generated_ids"]
         if prompt_cached_tokens is not None:
             out["cached_tokens"] = prompt_cached_tokens
         return out
