@@ -1,5 +1,6 @@
 #include "loader/qwen4_loader.hpp"
 #include "kernels/qwen4_kernels.cuh"
+#include "loader/qwen4_lora.hpp"
 #include "loader/safetensors.hpp"
 #include "server/json_lite.hpp"
 
@@ -55,7 +56,8 @@ __nv_bfloat16* load_bf16_tensor(
     GpuArena& arena,
     uint8_t* h_stage,
     size_t stage_cap,
-    cudaStream_t stream
+    cudaStream_t stream,
+    Qwen4Lora* lora = nullptr
 ) {
     const auto& ti = sf.info(name);
     if (ti.dtype != DType::BF16) {
@@ -67,7 +69,7 @@ __nv_bfloat16* load_bf16_tensor(
     }
     size_t nb = ti.nbytes();
     auto* dst = arena.alloc_typed<__nv_bfloat16>(nb / 2);
-    copy_host_to_dev_chunked(sf.data_ptr(name), dst, nb, h_stage, stage_cap, stream);
+    copy_host_to_dev_chunked((lora ? lora->read(sf, name) : sf.data_ptr(name)), dst, nb, h_stage, stage_cap, stream);
     return dst;
 }
 
@@ -77,7 +79,8 @@ __nv_bfloat16* load_fused_bf16_tensors(
     GpuArena& arena,
     uint8_t* h_stage,
     size_t stage_cap,
-    cudaStream_t stream
+    cudaStream_t stream,
+    Qwen4Lora* lora = nullptr
 ) {
     size_t total_bytes = 0;
     for (const auto& n : names) {
@@ -89,7 +92,7 @@ __nv_bfloat16* load_fused_bf16_tensors(
     size_t off = 0;
     for (const auto& n : names) {
         size_t nb = sf.info(n).nbytes();
-        copy_host_to_dev_chunked(sf.data_ptr(n), reinterpret_cast<uint8_t*>(dst) + off, nb, h_stage, stage_cap, stream);
+        copy_host_to_dev_chunked((lora ? lora->read(sf, n) : sf.data_ptr(n)), reinterpret_cast<uint8_t*>(dst) + off, nb, h_stage, stage_cap, stream);
         off += nb;
     }
     return dst;
@@ -134,7 +137,8 @@ void load_fp8_from_bf16_tensor(
     uint8_t* d_stage,
     size_t d_stage_bytes,
     QuantLinearWeight& out,
-    cudaStream_t stream
+    cudaStream_t stream,
+    Qwen4Lora* lora = nullptr
 ) {
     const auto& ti = sf.info(name);
     if (ti.dtype != DType::BF16) {
@@ -145,7 +149,7 @@ void load_fp8_from_bf16_tensor(
                                  ", expected " + std::to_string((size_t)N * (size_t)K));
     }
     if (!fp8_qb->quantize_from_bf16_host_chunked(
-            reinterpret_cast<const __nv_bfloat16*>(sf.data_ptr(name)),
+            reinterpret_cast<const __nv_bfloat16*>((lora ? lora->read(sf, name) : sf.data_ptr(name))),
             N, K, arena, h_stage, stage_cap,
             reinterpret_cast<__nv_bfloat16*>(d_stage), d_stage_bytes,
             out, stream)) {
@@ -164,7 +168,8 @@ void load_fused_fp8_from_bf16_tensors(
     uint8_t* d_stage,
     size_t d_stage_bytes,
     QuantLinearWeight& out,
-    cudaStream_t stream
+    cudaStream_t stream,
+    Qwen4Lora* lora = nullptr
 ) {
     size_t total_bytes = 0;
     for (const auto& n : names) {
@@ -181,7 +186,7 @@ void load_fused_fp8_from_bf16_tensors(
     size_t off = 0;
     for (const auto& n : names) {
         size_t nb = sf.info(n).nbytes();
-        std::memcpy(h_stage + off, sf.data_ptr(n), nb);
+        std::memcpy(h_stage + off, (lora ? lora->read(sf, n) : sf.data_ptr(n)), nb);
         off += nb;
     }
     if (!fp8_qb->quantize_from_bf16_host_chunked(
@@ -248,7 +253,8 @@ void load_qsa_weights(
     cudaStream_t stream,
     const WeightBackend* fp8_qb = nullptr,
     uint8_t* d_stage = nullptr,
-    size_t d_stage_bytes = 0
+    size_t d_stage_bytes = 0,
+    Qwen4Lora* lora = nullptr
 ) {
     if (fp8_qb != nullptr && d_stage != nullptr) {
         load_fused_fp8_from_bf16_tensors(
@@ -256,7 +262,7 @@ void load_qsa_weights(
             {prefix + ".q_proj.weight", prefix + ".k_proj.weight", prefix + ".v_proj.weight"},
             Qwen4Config::ATTN_QKV_DIM, Qwen4Config::HIDDEN_SIZE,
             fp8_qb, arena, h_stage, stage_cap, d_stage, d_stage_bytes,
-            out.w_qkv_fp8, stream);
+            out.w_qkv_fp8, stream, lora);
         out.w_qkv_iqk  = nullptr;
         out.w_qkv      = nullptr;
         out.w_index_qk = load_bf16_tensor(
@@ -266,17 +272,17 @@ void load_qsa_weights(
             sf, prefix + ".o_proj.weight",
             Qwen4Config::HIDDEN_SIZE, Qwen4Config::ATTN_Q_DIM,
             fp8_qb, arena, h_stage, stage_cap, d_stage, d_stage_bytes,
-            out.w_o_fp8, stream);
+            out.w_o_fp8, stream, lora);
         out.w_o = nullptr;
     } else {
         out.w_qkv_iqk = load_fused_bf16_tensors(
             sf,
             {prefix + ".q_proj.weight", prefix + ".k_proj.weight", prefix + ".v_proj.weight",
              prefix + ".indexer.index_qk_proj.weight"},
-            arena, h_stage, stage_cap, stream);
+            arena, h_stage, stage_cap, stream, lora);
         out.w_qkv      = out.w_qkv_iqk;
         out.w_index_qk = out.w_qkv_iqk + (size_t)Qwen4Config::ATTN_QKV_DIM * Qwen4Config::HIDDEN_SIZE;
-        out.w_o        = load_bf16_tensor(sf, prefix + ".o_proj.weight", (size_t)Qwen4Config::HIDDEN_SIZE * Qwen4Config::ATTN_Q_DIM, arena, h_stage, stage_cap, stream);
+        out.w_o        = load_bf16_tensor(sf, prefix + ".o_proj.weight", (size_t)Qwen4Config::HIDDEN_SIZE * Qwen4Config::ATTN_Q_DIM, arena, h_stage, stage_cap, stream, lora);
     }
     out.q_norm = load_bf16_tensor(sf, prefix + ".q_norm.weight", Qwen4Config::ATTN_HEAD_DIM, arena, h_stage, stage_cap, stream);
     out.k_norm = load_bf16_tensor(sf, prefix + ".k_norm.weight", Qwen4Config::ATTN_HEAD_DIM, arena, h_stage, stage_cap, stream);
@@ -401,11 +407,13 @@ void load_qwen4_weights(
     const std::string& ple_offload,
     cudaStream_t stream,
     const std::string& embed_offload_arg,
-    const std::string& dense_fp8_arg
+    const std::string& dense_fp8_arg,
+    const std::string& lora_path, float lora_scale
 ) {
     auto t0 = std::chrono::steady_clock::now();
     SafetensorsShards sf;
     sf.open_dir(model_dir);
+    Qwen4Lora lora(sf, lora_path, lora_scale);
 
     constexpr size_t H = Qwen4Config::HIDDEN_SIZE;
     constexpr size_t E = Qwen4Config::NUM_EXPERTS;
@@ -584,7 +592,7 @@ void load_qwen4_weights(
 
             if (lw.is_qsa) {
                 load_qsa_weights(sf, lp + ".self_attn", lw.qsa,
-                                 out.main_arena, h_stage, STAGE_CAP, stream, fp8_qsa ? fp8_qb : nullptr, d_stage, D_STAGE_BYTES);
+                                 out.main_arena, h_stage, STAGE_CAP, stream, fp8_qsa ? fp8_qb : nullptr, d_stage, D_STAGE_BYTES, &lora);
             } else {
                 const std::string gp = lp + ".linear_attn";
                 if (fp8_gdn) {
@@ -769,6 +777,7 @@ void load_qwen4_weights(
             out.ple.d_ngram_table = static_cast<const uint8_t*>(dev_ptr);
         }
 
+        lora.finish();
         cudaFreeHost(h_stage);
     } catch (...) {
         if (d_stage) cudaFree(d_stage);

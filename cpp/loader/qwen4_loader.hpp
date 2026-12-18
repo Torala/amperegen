@@ -164,7 +164,8 @@ void load_qwen4_weights(
     const std::string& ple_offload,
     cudaStream_t stream,
     const std::string& embed_offload = "auto",
-    const std::string& dense_fp8_mode = "auto");
+    const std::string& dense_fp8_mode = "auto",
+        const std::string& lora_path = {}, float lora_scale = 1.f);
 
 void load_qwen4_mtp_weights(
     const std::string& model_dir,

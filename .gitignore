@@ -30,3 +30,9 @@ local/
 # Generated reference binaries
 ref/prompts/
 ref/stage1*/
+
+# Local adapters and benchmark output
+*.safetensors
+/adapters/
+/tools/a100/results/
+/tools/a100/.runtime/

@@ -1,3 +1,4 @@
+#include "loader/qwen4_lora.hpp"
 #include "scheduler/scheduler.hpp"
 #include "server/http_server.hpp"
 #include "server/tokenizer.hpp"
@@ -20,6 +21,7 @@ int main(int argc, char** argv) {
     amperegen::EngineConfig cfg;
     std::string host = "0.0.0.0";
     int port = 8000;
+    bool check_lora = false, scale_set = false;
     bool explicit_served_name = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -46,6 +48,23 @@ int main(int argc, char** argv) {
         else if (a == "--block-size" && i + 1 < argc) { cfg.block_size = atoi(argv[++i]); cfg.explicit_block_size = true; }
         else if (a == "--ple-offload" && i + 1 < argc) cfg.ple_offload = argv[++i];
         else if (a == "--embed-offload" && i + 1 < argc) cfg.embed_offload = argv[++i];
+        else if (a == "--check-lora") check_lora = true;
+        else if (a == "--lora-path") {
+            if (++i >= argc || !*argv[i] || argv[i][0] == '-' || !cfg.lora_path.empty()) {
+                fprintf(stderr, "Expected one --lora-path DIR\n");
+                return 2;
+            }
+            cfg.lora_path = argv[i];
+        } else if (a == "--lora-scale") {
+            char* end = nullptr;
+            if (++i >= argc) return 2;
+            cfg.lora_scale = std::strtof(argv[i], &end);
+            if (*end || !(cfg.lora_scale > 0) || !std::isfinite(cfg.lora_scale)) {
+                fprintf(stderr, "Expected a positive finite --lora-scale\n");
+                return 2;
+            }
+            scale_set = true;
+        }
         else if (a == "--dense-fp8") {
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 cfg.dense_fp8 = argv[++i];
@@ -83,6 +102,9 @@ int main(int argc, char** argv) {
                    "  --weight-backend ID         Curated Qwen3.8 weight plugin: auto | %s (default: auto)\n"
                    "  --ple-offload MODE          Qwen4 PLE n-gram table placement: auto | gpu | cpu (default: auto; GPU on >=56GB, pinned host on <56GB)\n"
                    "  --embed-offload MODE        Qwen4 embed_tokens placement: auto | gpu | cpu (default: auto; GPU on >=28GB, pinned host on <28GB)\n"
+                   "  --lora-path DIR             Merge Qwen4 Pi PEFT FP32 Q/K/V/O at startup\n"
+                   "  --lora-scale X              Multiply alpha/r by X (default 1)\n"
+                   "  --check-lora                CPU merge check only, no inference\n"
                    "  --dense-fp8 [MODE]          Qwen4 load-time FP8 E4M3 dense linears: auto | on | full | off (default: auto = on for <28GB GPUs)\n"
                    "  --list-weight-backends      List compiled curated weight plugins and exit\n"
                    "  --list-gpus                 List identified CUDA GPUs and exit\n"
@@ -121,6 +143,14 @@ int main(int argc, char** argv) {
     }
 
     try {
+        if ((check_lora || scale_set) && cfg.lora_path.empty())
+            throw std::runtime_error("--lora-path required");
+        if (check_lora) {
+            amperegen::SafetensorsShards base;
+            base.open_dir(cfg.model_dir);
+            amperegen::Qwen4Lora(base, cfg.lora_path, cfg.lora_scale).check(base);
+            return 0;
+        }
         amperegen::NativeTokenizer tok;
         {
             auto t0 = std::chrono::steady_clock::now();

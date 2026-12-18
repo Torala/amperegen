@@ -119,6 +119,8 @@ struct EngineConfig {
     bool draft_fp8 = true;     // 100% lossless for target!
     bool fp8_lm_draft = true;  // 100% lossless for target!
     bool enable_cuda_graph = true;
+    std::string lora_path;
+    float lora_scale = 1.f;
     bool q4_compact_verify = false;
     bool q4_narrow_w13 = false;
     bool trace_generated_ids = false;

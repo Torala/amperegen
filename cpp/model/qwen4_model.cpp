@@ -100,9 +100,10 @@ void Qwen4Model::load_weights(
     const std::string& model_dir,
     const std::string& ple_offload,
     const std::string& embed_offload,
-    const std::string& dense_fp8_mode
+    const std::string& dense_fp8_mode,
+    const std::string& lora_path, float lora_scale
 ) {
-    load_qwen4_weights(model_dir, weights, ple_offload, ctx.stream, embed_offload, dense_fp8_mode);
+    load_qwen4_weights(model_dir, weights, ple_offload, ctx.stream, embed_offload, dense_fp8_mode, lora_path, lora_scale);
 }
 
 void Qwen4Model::init_workspace_and_pools(

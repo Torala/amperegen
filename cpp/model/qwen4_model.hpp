@@ -207,7 +207,8 @@ public:
         const std::string& model_dir,
         const std::string& ple_offload = "auto",
         const std::string& embed_offload = "auto",
-        const std::string& dense_fp8_mode = "auto");
+        const std::string& dense_fp8_mode = "auto",
+        const std::string& lora_path = {}, float lora_scale = 1.f);
     void init_workspace_and_pools(
         int max_prefill_chunk,
         int max_state_slots,

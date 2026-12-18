@@ -51,6 +51,8 @@ void Scheduler::init(const EngineConfig& config) {
 
     auto q4_probe = probe_qwen4_checkpoint(cfg.model_dir);
     auto ink_probe = q4_probe.is_qwen4 ? Inkling2ProbeResult{} : probe_inkling2_checkpoint(cfg.model_dir);
+    if (!q4_probe.is_qwen4 && !cfg.lora_path.empty())
+        throw std::runtime_error("LoRA requires Qwen4-35B-A3B");
     if (q4_probe.is_qwen4) {
         if (!q4_probe.ok) {
             throw std::runtime_error("Qwen4 checkpoint qualification failed: " + q4_probe.reason);
@@ -79,7 +81,7 @@ void Scheduler::init(const EngineConfig& config) {
         }
         qwen4.narrow_w13 = cfg.q4_narrow_w13;
         qwen4.init_context();
-        qwen4.load_weights(cfg.model_dir, cfg.ple_offload, cfg.embed_offload, cfg.dense_fp8);
+        qwen4.load_weights(cfg.model_dir, cfg.ple_offload, cfg.embed_offload, cfg.dense_fp8, cfg.lora_path, cfg.lora_scale);
 
         if (cfg.prefix_cache_slots < 0) cfg.prefix_cache_slots = 0;
 

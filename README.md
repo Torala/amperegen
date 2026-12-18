@@ -1,3 +1,17 @@
+# AmpereGen A100 · Qwen4 Pi LoRA
+
+基于 [sunjeewa/amperegen](https://github.com/sunjeewa/amperegen) v0.3.2 (46d15d7)。本分支增加 A100 复测工具、Qwen4 分块与 PLE 调整、可选 MoE 和投机验证实验，以及启动时 Pi LoRA 合并。下文保留上游说明和性能数据。当前开发版的 A100 结果需在目标卡上单独验证。
+
+**离线测试包请先读 [TEST_AI.md](TEST_AI.md)**。GitHub 仅含源码。自行编译后准备 Qwen4-35B-A3B-NVFP4 和 [Pi 适配器](https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted)，可单独验证权重。
+
+~~~bash
+build/sm80/amperegen --model-path "$MODEL" --lora-path "$ADAPTER" --lora-scale 1 --check-lora
+~~~
+
+正常启动时去掉 --check-lora，在既有服务命令后加 --lora-path DIR --lora-scale 1。只支持与 Pi 相同的 PEFT 布局，10 个 QSA 层全套 Q/K/V/O，FP32 A/B，统一 rank 1 至 256。用 FP32 计算 W + scale × alpha/r × BA 后舍入 BF16，再沿用原装载路径。A100 建议先用 --dense-fp8 off。不会改写原模型或修改草稿权重。关闭时省略两个 LoRA 选项并重启。无热切换、DoRA、RSLoRA 或多适配器叠加。Pi 面向任务质量与 token 使用量，需另测实际收益。
+
+---
+
 # amperegen
 
 [![CI](https://github.com/sunjeewa/amperegen/actions/workflows/ci.yml/badge.svg)](https://github.com/sunjeewa/amperegen/actions/workflows/ci.yml)

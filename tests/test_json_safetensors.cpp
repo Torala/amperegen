@@ -2,6 +2,7 @@
 // (cpp/loader/safetensors.cpp).
 
 #include "loader/safetensors.hpp"
+#include "loader/qwen4_lora.hpp"
 #include "server/json_lite.hpp"
 
 #include <gtest/gtest.h>
@@ -312,3 +313,25 @@ TEST_F(SafetensorsTest, ErrorHandlingOnMissingOrCorruptFiles) {
 
 } // namespace
 } // namespace amperegen
+
+TEST(Qwen4LoraTest, ScaledBA) {
+    const uint16_t base[] = {0x3f80, 0, 0, 0xbf80, 0, 0};
+    const float a[] = {1,2,3, 4,5,6}, b[] = {1,2, -1,1};
+    uint16_t out[6];
+    EXPECT_EQ(6u, amperegen::Qwen4Lora::merge(out, reinterpret_cast<const uint8_t*>(base), a, b, 2, 3, 2, 2));
+    const float expected[] = {19,24,30, 5,6,6};
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(expected[i], std::bit_cast<float>(uint32_t(out[i]) << 16));
+}
+
+TEST(Qwen4LoraTest, TiesEvenAndNonfinite) {
+    const uint16_t base[] = {0x3f80, 0x3f81};
+    float a[] = {1,1}, b[] = {1};
+    uint16_t out[2];
+    auto run = [&] { return amperegen::Qwen4Lora::merge(out, reinterpret_cast<const uint8_t*>(base),
+                                                        a, b, 1, 2, 1, 1.f/256); };
+    EXPECT_EQ(1u, run());
+    EXPECT_EQ(0x3f80, out[0]);
+    EXPECT_EQ(0x3f82, out[1]);
+    a[0] = std::numeric_limits<float>::infinity();
+    EXPECT_THROW(run(), std::runtime_error);
+}

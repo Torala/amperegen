@@ -446,6 +446,8 @@ void HttpServer::handle_server_info(int fd) {
     resp["model_path"] = sched_.cfg.model_dir;
     resp["served_model_name"] = sched_.cfg.served_model_name;
     resp["context_length"] = sched_.cfg.context_length;
+    resp["lora_projections"] = sched_.cfg.lora_path.empty() ? 0 : 40;
+    resp["lora_scale"] = sched_.cfg.lora_path.empty() ? 0. : double(sched_.cfg.lora_scale);
     resp["q4_compact_verify"] = sched_.cfg.q4_compact_verify;
     resp["q4_w13_bn16"] = sched_.cfg.q4_narrow_w13;
     resp["trace_generated_ids"] = sched_.cfg.trace_generated_ids;

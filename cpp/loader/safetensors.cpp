@@ -179,7 +179,7 @@ void SafetensorsFile::open(const std::string& path) {
 
     uint64_t hdr_len = 0;
     std::memcpy(&hdr_len, mapped_, sizeof(uint64_t));
-    if (8 + hdr_len > file_size_) {
+    if (hdr_len > file_size_ - 8) {
         close();
         throw std::runtime_error("Corrupt safetensors header length in: " + path);
     }
@@ -227,7 +227,9 @@ void SafetensorsFile::open(const std::string& path) {
                     }
                 }
                 cur.expect('}');
-                tensors_.emplace(std::move(key), std::move(ti));
+                if (ti.data_offset_begin > ti.data_offset_end || ti.data_offset_end > file_size_ - data_base_offset_ ||
+                    !tensors_.emplace(key, std::move(ti)).second)
+                    throw std::runtime_error("Invalid tensor range or duplicate name: " + key);
             }
             if (cur.peek() == ',') { ++cur.pos; continue; }
             break;
