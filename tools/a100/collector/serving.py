@@ -47,7 +47,7 @@ def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=(
     args = launch(rt, model, draft, name, port)
     if binary:
         args[0] = str(binary)
-        args.extend(["--trace-generated-ids", *flags])
+        args.extend(["--trace-generated-ids", "--vision", "off", *flags])
     save(out/"command.json", args)
     url = f"http://127.0.0.1:{port}"
     opener = build_opener(ProxyHandler({}))
@@ -66,7 +66,7 @@ def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=(
         info = json.loads(get("/get_server_info"))
         save(out/"server-start.json", info)
         if binary:
-            expect(info.get("trace_generated_ids") is True and
+            expect(info.get("vision") is False and info.get("trace_generated_ids") is True and
                    info.get("q4_compact_verify") == ("--q4-compact-verify" in flags) and
                    info.get("q4_w13_bn16") == ("--q4-w13-bn16" in flags), "开发版诊断参数不符")
         ready = round(time.monotonic()-start, 3)

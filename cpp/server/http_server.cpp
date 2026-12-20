@@ -1,36 +1,91 @@
 #include "server/http_server.hpp"
 #include "server/inkling2_parser.hpp"
 #include "server/json_lite.hpp"
+#include "server/muse_glimmer_parser.hpp"
 #include "server/tool_parser.hpp"
 
-#include <arpa/inet.h>
+#include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstring>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <optional>
 #include <sstream>
-#include <sys/socket.h>
 #include <thread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 namespace amperegen {
 
 namespace {
 
-bool send_all(int fd, const void* data, size_t len) {
+#ifdef _WIN32
+void ensure_winsock_init() {
+    static const bool ok = []() {
+        WSADATA wsa {};
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    if (!ok) {
+        throw std::runtime_error("WSAStartup() failed");
+    }
+}
+
+inline SOCKET to_native_socket(SocketFd fd) { return static_cast<SOCKET>(fd); }
+inline void close_socket(SocketFd fd) { ::closesocket(to_native_socket(fd)); }
+inline void shutdown_socket(SocketFd fd) { ::shutdown(to_native_socket(fd), SD_BOTH); }
+inline intptr_t sock_send(SocketFd fd, const char* p, size_t len) {
+    int chunk = (len > static_cast<size_t>(INT_MAX)) ? INT_MAX : static_cast<int>(len);
+    return static_cast<intptr_t>(::send(to_native_socket(fd), p, chunk, 0));
+}
+inline intptr_t sock_recv(SocketFd fd, char* p, size_t len) {
+    int chunk = (len > static_cast<size_t>(INT_MAX)) ? INT_MAX : static_cast<int>(len);
+    return static_cast<intptr_t>(::recv(to_native_socket(fd), p, chunk, 0));
+}
+#else
+inline void ensure_winsock_init() {}
+inline int to_native_socket(SocketFd fd) { return static_cast<int>(fd); }
+inline void close_socket(SocketFd fd) { ::close(to_native_socket(fd)); }
+inline void shutdown_socket(SocketFd fd) { ::shutdown(to_native_socket(fd), SHUT_RDWR); }
+inline intptr_t sock_send(SocketFd fd, const char* p, size_t len) {
+#ifdef MSG_NOSIGNAL
+    constexpr int flags = MSG_NOSIGNAL;
+#else
+    constexpr int flags = 0;
+#endif
+    return static_cast<intptr_t>(::send(to_native_socket(fd), p, len, flags));
+}
+inline intptr_t sock_recv(SocketFd fd, char* p, size_t len) {
+    return static_cast<intptr_t>(::recv(to_native_socket(fd), p, len, 0));
+}
+#endif
+
+bool send_all(SocketFd fd, const void* data, size_t len) {
     const char* p = static_cast<const char*>(data);
     size_t sent = 0;
     while (sent < len) {
-        ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+        intptr_t n = sock_send(fd, p + sent, len - sent);
         if (n <= 0) return false;
         sent += (size_t)n;
     }
     return true;
 }
 
-void send_response(int fd, int status, const char* status_text, const char* content_type, const std::string& body) {
+void send_response(SocketFd fd, int status, const char* status_text, const char* content_type, const std::string& body) {
     std::ostringstream oss;
     oss << "HTTP/1.1 " << status << " " << status_text << "\r\n"
         << "Content-Type: " << content_type << "\r\n"
@@ -42,14 +97,14 @@ void send_response(int fd, int status, const char* status_text, const char* cont
     send_all(fd, body.data(), body.size());
 }
 
-void send_json_error(int fd, int status, const char* status_text, const std::string& msg) {
+void send_json_error(SocketFd fd, int status, const char* status_text, const std::string& msg) {
     Json err;
     err["error"]["message"] = msg;
     err["error"]["type"] = "invalid_request_error";
     send_response(fd, status, status_text, "application/json", err.dump());
 }
 
-bool send_sse_chunk(int fd, const std::string& payload) {
+bool send_sse_chunk(SocketFd fd, const std::string& payload) {
     std::string msg = "data: " + payload + "\n\n";
     return send_all(fd, msg.data(), msg.size());
 }
@@ -76,12 +131,12 @@ std::pair<std::string, std::string> split_qwen3_reasoning(const std::string& tex
 }
 
 // Decode HTTP/1.1 Transfer-Encoding: chunked request body from socket + initial buffered bytes.
-bool read_chunked_body(int fd, std::string& buf, std::string& out) {
+bool read_chunked_body(SocketFd fd, std::string& buf, std::string& out) {
     char tmp[8192];
     size_t pos = 0;
     auto ensure_bytes = [&](size_t need) -> bool {
         while (buf.size() - pos < need) {
-            ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+            intptr_t n = sock_recv(fd, tmp, sizeof(tmp));
             if (n <= 0) return false;
             buf.append(tmp, (size_t)n);
         }
@@ -90,7 +145,7 @@ bool read_chunked_body(int fd, std::string& buf, std::string& out) {
     while (true) {
         size_t crlf = std::string::npos;
         while ((crlf = buf.find("\r\n", pos)) == std::string::npos) {
-            ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+            intptr_t n = sock_recv(fd, tmp, sizeof(tmp));
             if (n <= 0) return false;
             buf.append(tmp, (size_t)n);
         }
@@ -141,18 +196,26 @@ HttpServer::~HttpServer() { stop(); }
 
 void HttpServer::stop() {
     stop_flag_.store(true);
-    if (listen_fd_ >= 0) {
-        shutdown(listen_fd_, SHUT_RDWR);
-        close(listen_fd_);
-        listen_fd_ = -1;
+    if (listen_fd_ != kInvalidSocket) {
+        shutdown_socket(listen_fd_);
+        close_socket(listen_fd_);
+        listen_fd_ = kInvalidSocket;
     }
 }
 
 void HttpServer::serve() {
-    listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd_ < 0) throw std::runtime_error("socket() failed");
+    ensure_winsock_init();
+    auto raw_listen = ::socket(AF_INET, SOCK_STREAM, 0);
+#ifdef _WIN32
+    if (raw_listen == INVALID_SOCKET) throw std::runtime_error("socket() failed");
+#else
+    if (raw_listen < 0) throw std::runtime_error("socket() failed");
+#endif
+    listen_fd_ = static_cast<SocketFd>(raw_listen);
+
     int opt = 1;
-    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(to_native_socket(listen_fd_), SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&opt), sizeof(opt));
 
     struct sockaddr_in addr {};
     addr.sin_family = AF_INET;
@@ -163,14 +226,14 @@ void HttpServer::serve() {
         inet_pton(AF_INET, host_.c_str(), &addr.sin_addr);
     }
 
-    if (bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
-        close(listen_fd_);
-        listen_fd_ = -1;
+    if (::bind(to_native_socket(listen_fd_), reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+        close_socket(listen_fd_);
+        listen_fd_ = kInvalidSocket;
         throw std::runtime_error("bind() failed on port " + std::to_string(port_));
     }
-    if (listen(listen_fd_, 128) != 0) {
-        close(listen_fd_);
-        listen_fd_ = -1;
+    if (::listen(to_native_socket(listen_fd_), 128) != 0) {
+        close_socket(listen_fd_);
+        listen_fd_ = kInvalidSocket;
         throw std::runtime_error("listen() failed");
     }
 
@@ -179,21 +242,30 @@ void HttpServer::serve() {
     while (!stop_flag_.load()) {
         struct sockaddr_in caddr {};
         socklen_t clen = sizeof(caddr);
-        int cfd = accept(listen_fd_, reinterpret_cast<struct sockaddr*>(&caddr), &clen);
-        if (cfd < 0) {
+        auto raw_client = ::accept(to_native_socket(listen_fd_), reinterpret_cast<struct sockaddr*>(&caddr), &clen);
+#ifdef _WIN32
+        if (raw_client == INVALID_SOCKET) {
             if (stop_flag_.load()) break;
             continue;
         }
+#else
+        if (raw_client < 0) {
+            if (stop_flag_.load()) break;
+            continue;
+        }
+#endif
+        SocketFd cfd = static_cast<SocketFd>(raw_client);
         int one = 1;
-        setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        setsockopt(to_native_socket(cfd), IPPROTO_TCP, TCP_NODELAY,
+                   reinterpret_cast<const char*>(&one), sizeof(one));
         std::thread([this, cfd]() {
             handle_client(cfd);
-            close(cfd);
+            close_socket(cfd);
         }).detach();
     }
 }
 
-void HttpServer::handle_client(int fd) {
+void HttpServer::handle_client(SocketFd fd) {
     // Read HTTP request headers + body
     std::string raw;
     char buf[8192];
@@ -201,7 +273,7 @@ void HttpServer::handle_client(int fd) {
     size_t content_len = 0;
 
     while (hdr_end == std::string::npos) {
-        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        intptr_t n = sock_recv(fd, buf, sizeof(buf));
         if (n <= 0) return;
         raw.append(buf, (size_t)n);
         hdr_end = raw.find("\r\n\r\n");
@@ -248,8 +320,13 @@ void HttpServer::handle_client(int fd) {
             size_t val_end = lower_hdr.find("\r\n", val_start);
             content_len = (size_t)std::stoull(lower_hdr.substr(val_start, val_end - val_start));
         }
+        if (content_len > 128ULL * 1024 * 1024) {
+            send_json_error(fd, 413, "Payload Too Large", "Request body exceeds 128 MiB limit");
+            return;
+        }
+        if (content_len > body.size()) body.reserve(content_len);
         while (body.size() < content_len) {
-            ssize_t n = recv(fd, buf, sizeof(buf), 0);
+            intptr_t n = sock_recv(fd, buf, sizeof(buf));
             if (n <= 0) return;
             body.append(buf, (size_t)n);
         }
@@ -284,11 +361,11 @@ void HttpServer::handle_client(int fd) {
     }
 }
 
-void HttpServer::handle_health(int fd) {
+void HttpServer::handle_health(SocketFd fd) {
     send_response(fd, 200, "OK", "application/json", "{\"status\":\"ok\"}");
 }
 
-void HttpServer::handle_models(int fd) {
+void HttpServer::handle_models(SocketFd fd) {
     Json m;
     m["id"] = sched_.cfg.served_model_name;
     m["object"] = "model";
@@ -300,7 +377,7 @@ void HttpServer::handle_models(int fd) {
     send_response(fd, 200, "OK", "application/json", resp.dump());
 }
 
-void HttpServer::handle_metrics(int fd) {
+void HttpServer::handle_metrics(SocketFd fd) {
     std::ostringstream oss;
     int running = sched_.metrics.running_requests.load();
     int waiting = sched_.metrics.waiting_requests.load();
@@ -401,7 +478,7 @@ void HttpServer::handle_metrics(int fd) {
     send_response(fd, 200, "OK", "text/plain; version=0.0.4", oss.str());
 }
 
-void HttpServer::handle_server_info(int fd) {
+void HttpServer::handle_server_info(SocketFd fd) {
     uint64_t steps = sched_.metrics.total_spec_steps.load();
     uint64_t comm = sched_.metrics.total_spec_committed.load();
     uint64_t corr = sched_.metrics.total_spec_correct_drafts.load();
@@ -456,6 +533,7 @@ void HttpServer::handle_server_info(int fd) {
     resp["speculative_num_draft_tokens"] = (sched_.spec_algorithm_name() != "NONE") ? sched_.cfg.block_size : 0;
     resp["weight_backend"] = sched_.weight_backend_id();
     resp["weight_quant"] = sched_.weight_quant_desc();
+    resp["vision"] = sched_.vision_enabled();
     resp["tokenizer"] = "native_cpp_bpe";
     resp["chat_template"] = tok_.has_chat_template() ? "minja" : "none";
     resp["detokenizer"] = "native_cpp_bpe";
@@ -464,7 +542,7 @@ void HttpServer::handle_server_info(int fd) {
     send_response(fd, 200, "OK", "application/json", resp.dump());
 }
 
-void HttpServer::handle_completions(int fd, const std::string& body, bool is_chat) {
+void HttpServer::handle_completions(SocketFd fd, const std::string& body, bool is_chat) {
     Json req_json;
     try {
         req_json = Json::parse(body);
@@ -476,6 +554,10 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
 
     // Tokenize natively in C++ (minja chat template + utf8proc + PCRE2 + ByteLevel BPE)
     std::vector<int32_t> prompt_ids;
+    std::vector<ProcessedImage> req_images;
+    std::vector<int32_t> req_mrope_pos;
+    std::vector<int32_t> req_vis_positions;
+    int32_t req_mrope_delta = 0;
     bool start_in_think = false;
     int sys_prefix_len = 0;
     bool enable_tool_parsing = false;
@@ -488,6 +570,92 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
                 send_json_error(fd, 400, "Bad Request", "messages must be a non-empty array");
                 return;
             }
+
+            // Extract OpenAI multimodal image parts (in exact message/part order) and strip bulky base64
+            // payloads before passing messages into Jinja chat_template rendering.
+            std::vector<std::string> image_urls;
+            bool has_multimodal_parts = false;
+            const Json& raw_msgs = req_json.at("messages");
+            for (const auto& m : raw_msgs.as_array()) {
+                if (!m.is_object()) continue;
+                std::string role = (m.contains("role") && m.at("role").is_string()) ? m.at("role").as_string() : "";
+                if (role == "system" || role == "developer") continue;
+                if (!m.contains("content") || !m.at("content").is_array()) continue;
+                for (const auto& part : m.at("content").as_array()) {
+                    if (!part.is_object() || !part.contains("type") || !part.at("type").is_string()) continue;
+                    const std::string& ptype = part.at("type").as_string();
+                    if (ptype == "image_url" || ptype == "image" || ptype == "input_image") {
+                        has_multimodal_parts = true;
+                        std::string url;
+                        if (part.contains("image_url")) {
+                            const auto& iu = part.at("image_url");
+                            if (iu.is_string()) url = iu.as_string();
+                            else if (iu.is_object() && iu.contains("url") && iu.at("url").is_string())
+                                url = iu.at("url").as_string();
+                        } else if (part.contains("image") && part.at("image").is_string()) {
+                            url = part.at("image").as_string();
+                        } else if (part.contains("url") && part.at("url").is_string()) {
+                            url = part.at("url").as_string();
+                        }
+                        if (url.empty()) {
+                            send_json_error(fd, 400, "Bad Request", "Empty image_url in message content part");
+                            return;
+                        }
+                        image_urls.push_back(std::move(url));
+                    } else if (ptype == "video" || ptype == "video_url" || ptype == "audio" || ptype == "audio_url") {
+                        send_json_error(fd, 400, "Bad Request", "Only text and image_url content parts are supported");
+                        return;
+                    }
+                }
+            }
+
+            Json stripped_msgs;
+            const Json* msgs_for_tpl = &raw_msgs;
+            if (has_multimodal_parts) {
+                if (!sched_.vision_enabled()) {
+                    send_json_error(
+                        fd, 400, "Bad Request",
+                        "Vision encoder is not loaded on this server (start with --vision on)");
+                    return;
+                }
+                req_images.reserve(image_urls.size());
+                for (const auto& u : image_urls) {
+                    if (sched_.is_muse_glimmer()) {
+                        req_images.push_back(preprocess_muse_glimmer_image_data_uri(u, sched_.muse_vision.img_cfg));
+                    } else {
+                        req_images.push_back(preprocess_image_data_uri(u, sched_.qwen4_vision.img_cfg));
+                    }
+                }
+                // Build lightweight messages copy without multi-MB base64 strings for Jinja rendering
+                Json::Array ma;
+                ma.reserve(raw_msgs.as_array().size());
+                for (const auto& m : raw_msgs.as_array()) {
+                    if (!m.is_object() || !m.contains("content") || !m.at("content").is_array()) {
+                        ma.push_back(m);
+                        continue;
+                    }
+                    Json mc = m;
+                    Json::Array pa;
+                    pa.reserve(m.at("content").as_array().size());
+                    for (const auto& part : m.at("content").as_array()) {
+                        if (part.is_object() && part.contains("type") && part.at("type").is_string() &&
+                            (part.at("type").as_string() == "image_url" ||
+                             part.at("type").as_string() == "image" ||
+                             part.at("type").as_string() == "input_image")) {
+                            Json slim;
+                            slim["type"] = part.at("type").as_string();
+                            pa.push_back(std::move(slim));
+                        } else {
+                            pa.push_back(part);
+                        }
+                    }
+                    mc["content"] = Json(std::move(pa));
+                    ma.push_back(std::move(mc));
+                }
+                stripped_msgs = Json(std::move(ma));
+                msgs_for_tpl = &stripped_msgs;
+            }
+
             bool tool_choice_none = false;
             std::string forced_tool_name;
             if (req_json.contains("tool_choice")) {
@@ -531,10 +699,35 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
                 merged_ctk["enable_thinking"] = req_json.at("enable_thinking").as_bool();
             }
             const Json* ctk_ptr = merged_ctk.as_object().empty() ? nullptr : &merged_ctk;
-            ChatRenderResult cr = tok_.render_chat(req_json.at("messages"), effective_tools_ptr, ctk_ptr, true);
+            ChatRenderResult cr = tok_.render_chat(*msgs_for_tpl, effective_tools_ptr, ctk_ptr, true);
             prompt_ids = std::move(cr.token_ids);
             start_in_think = cr.in_think;
             sys_prefix_len = cr.sys_prefix_len;
+
+            if (!req_images.empty()) {
+                if (sched_.is_muse_glimmer()) {
+                    auto exp = expand_muse_glimmer_image_tokens(
+                        prompt_ids,
+                        req_images,
+                        sched_.muse_vision.img_cfg.image_token_id,
+                        sched_.muse_vision.img_cfg.image_start_token_id,
+                        sched_.muse_vision.img_cfg.image_end_token_id);
+                    prompt_ids = std::move(exp.token_ids);
+                    req_vis_positions = std::move(exp.vision_token_positions);
+                    sys_prefix_len = 0;
+                } else {
+                    auto exp = expand_image_tokens_and_mrope(
+                        prompt_ids,
+                        req_images,
+                        sched_.qwen4_vision.img_cfg.image_token_id,
+                        sched_.qwen4_vision.cfg.spatial_merge_size);
+                    prompt_ids = std::move(exp.token_ids);
+                    req_mrope_pos = std::move(exp.mrope_pos);
+                    req_vis_positions = std::move(exp.vision_token_positions);
+                    req_mrope_delta = exp.mrope_delta;
+                    sys_prefix_len = 0;
+                }
+            }
         } else {
             if (!req_json.contains("prompt")) {
                 send_json_error(fd, 400, "Bad Request", "Missing prompt field");
@@ -559,10 +752,10 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
         return;
     }
 
-    // Context length check / auto-truncate
+    // Context length check / auto-truncate (never silently chop multimodal prompts with <|image_pad|> tokens)
     int max_ctx = sched_.cfg.context_length;
     if ((int)prompt_ids.size() >= max_ctx) {
-        if (sched_.cfg.allow_auto_truncate) {
+        if (sched_.cfg.allow_auto_truncate && req_images.empty()) {
             prompt_ids.erase(prompt_ids.begin(), prompt_ids.begin() + ((int)prompt_ids.size() - (max_ctx - 2)));
             sys_prefix_len = 0;
         } else {
@@ -605,7 +798,10 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
     }
 
     int prompt_tokens = (int)prompt_ids.size();
-    auto req = sched_.submit(std::move(prompt_ids), sp, sys_prefix_len);
+    auto req = sched_.submit(
+        std::move(prompt_ids), sp, sys_prefix_len,
+        std::move(req_images), std::move(req_mrope_pos),
+        std::move(req_vis_positions), req_mrope_delta);
     std::string req_id = (is_chat ? "chatcmpl-" : "cmpl-") + std::to_string(req->id);
     int64_t created = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -634,9 +830,12 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
         std::string finish_reason = "stop";
         bool sent_role = false;
         const bool is_inkling2_chat = is_chat && sched_.is_inkling2();
+        const bool is_muse_chat = is_chat && sched_.is_muse_glimmer();
+        const bool is_framed_chat = is_inkling2_chat || is_muse_chat;
         Qwen3CoderStreamParser tool_parser(effective_tools_ptr, tool_id_prefix);
         Inkling2StreamParser ink_parser(enable_tool_parsing, tool_id_prefix);
-        size_t ink_fed_len = 0;
+        MuseGlimmerStreamParser muse_parser(enable_tool_parsing, effective_tools_ptr, tool_id_prefix);
+        size_t framed_fed_len = 0;
 
         auto send_chat_delta = [&](const std::string& dr, const std::string& dc, const ToolCallDelta* tc_delta) -> bool {
             Json chunk;
@@ -659,10 +858,10 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
             return send_sse_chunk(fd, chunk.dump());
         };
 
-        // Inkling-2-Mini chat emits special control tokens (<|content_thinking|>, <|content_text|>, etc.);
+        // Inkling-2-Mini & Muse Glimmer chat emit special control framing tokens;
         // Qwen4 marks structural reasoning/tool XML tags (<think>, </think>, <tool_call>, </tool_call>) as
         // special=true, so skip real special tokens (<|im_end|>, <|endoftext|>) while keeping XML tags intact!
-        BpeDetokenizer::StreamDecoder stream_dec(tok_.detokenizer(), !is_inkling2_chat, is_chat && !is_inkling2_chat);
+        BpeDetokenizer::StreamDecoder stream_dec(tok_.detokenizer(), !is_framed_chat, is_chat && !is_framed_chat);
 
         std::vector<TokenEvent> batch;
         bool done = false;
@@ -705,11 +904,36 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
                 }
             }
 
-            if (is_inkling2_chat) {
+            if (is_muse_chat) {
+                MuseGlimmerStreamDelta parsed;
+                if (full_text.size() > framed_fed_len) {
+                    parsed = muse_parser.feed(std::string_view(full_text).substr(framed_fed_len));
+                    framed_fed_len = full_text.size();
+                }
+                if (done || hit_stop) {
+                    MuseGlimmerStreamDelta tail = muse_parser.finish();
+                    parsed.reasoning_delta += tail.reasoning_delta;
+                    parsed.content_delta += tail.content_delta;
+                    for (auto& td : tail.tool_deltas) parsed.tool_deltas.push_back(std::move(td));
+                }
+                if (!parsed.reasoning_delta.empty() || !parsed.content_delta.empty() ||
+                    (!sent_role && parsed.tool_deltas.empty() && (done || hit_stop))) {
+                    if (!send_chat_delta(parsed.reasoning_delta, parsed.content_delta, nullptr)) {
+                        req->cancelled.store(true);
+                        return;
+                    }
+                }
+                for (const auto& td : parsed.tool_deltas) {
+                    if (!send_chat_delta("", "", &td)) {
+                        req->cancelled.store(true);
+                        return;
+                    }
+                }
+            } else if (is_inkling2_chat) {
                 Inkling2StreamDelta parsed;
-                if (full_text.size() > ink_fed_len) {
-                    parsed = ink_parser.feed(std::string_view(full_text).substr(ink_fed_len));
-                    ink_fed_len = full_text.size();
+                if (full_text.size() > framed_fed_len) {
+                    parsed = ink_parser.feed(std::string_view(full_text).substr(framed_fed_len));
+                    framed_fed_len = full_text.size();
                 }
                 if (done || hit_stop) {
                     Inkling2StreamDelta tail = ink_parser.finish();
@@ -822,7 +1046,9 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
             if (hit_stop) break;
         }
 
-        bool had_stream_tools = is_inkling2_chat ? ink_parser.has_tool_calls() : tool_parser.has_tool_calls();
+        bool had_stream_tools = is_muse_chat
+            ? muse_parser.has_tool_calls()
+            : (is_inkling2_chat ? ink_parser.has_tool_calls() : tool_parser.has_tool_calls());
         if (is_chat && enable_tool_parsing && had_stream_tools && finish_reason == "stop") {
             finish_reason = "tool_calls";
         }
@@ -863,7 +1089,9 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
             all_ids.push_back(ev.token_id);
         }
         const bool is_inkling2_chat = is_chat && sched_.is_inkling2();
-        std::string full_text = tok_.detokenizer().decode(all_ids, !is_inkling2_chat, is_chat && !is_inkling2_chat);
+        const bool is_muse_chat = is_chat && sched_.is_muse_glimmer();
+        const bool is_framed_chat = is_inkling2_chat || is_muse_chat;
+        std::string full_text = tok_.detokenizer().decode(all_ids, !is_framed_chat, is_chat && !is_framed_chat);
         for (const auto& st : sp.stop_strings) {
             size_t p = full_text.find(st);
             if (p != std::string::npos) {
@@ -880,7 +1108,33 @@ void HttpServer::handle_completions(int fd, const std::string& body, bool is_cha
         resp["model"] = sched_.cfg.served_model_name;
         Json ch;
         ch["index"] = 0;
-        if (is_inkling2_chat) {
+        if (is_muse_chat) {
+            auto parsed = parse_muse_glimmer_non_stream(full_text, enable_tool_parsing, effective_tools_ptr, tool_id_prefix);
+            Json msg;
+            msg["role"] = "assistant";
+            if (!parsed.reasoning_content.empty()) msg["reasoning_content"] = parsed.reasoning_content;
+            if (!parsed.tool_calls.empty()) {
+                if (parsed.content.empty()) msg["content"] = nullptr;
+                else msg["content"] = parsed.content;
+                Json::Array tc_arr;
+                tc_arr.reserve(parsed.tool_calls.size());
+                for (const auto& tc : parsed.tool_calls) {
+                    Json item;
+                    item["id"] = tc.id;
+                    item["type"] = "function";
+                    Json fn;
+                    fn["name"] = tc.name;
+                    fn["arguments"] = tc.arguments;
+                    item["function"] = std::move(fn);
+                    tc_arr.push_back(std::move(item));
+                }
+                msg["tool_calls"] = std::move(tc_arr);
+                if (finish_reason == "stop") finish_reason = "tool_calls";
+            } else {
+                msg["content"] = parsed.content;
+            }
+            ch["message"] = std::move(msg);
+        } else if (is_inkling2_chat) {
             auto parsed = parse_inkling2_non_stream(full_text, enable_tool_parsing, tool_id_prefix);
             Json msg;
             msg["role"] = "assistant";

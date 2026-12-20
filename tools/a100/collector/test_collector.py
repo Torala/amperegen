@@ -199,6 +199,7 @@ class CollectorTests(unittest.TestCase):
                     self.wfile.write(json.dumps(dict(speculative_algorithm="NONE" if "--no-spec" in sys.argv else "DFLASH",
                         speculative_num_draft_tokens=0 if "--no-spec" in sys.argv else 8,
                         served_model_name=arg("--served-model-name"),context_length=32768,max_running_requests=4,
+                        vision=arg("--vision") != "off" if "--vision" in sys.argv else True,
                         trace_generated_ids="--trace-generated-ids" in sys.argv,
                         q4_w13_bn16="--q4-w13-bn16" in sys.argv,q4_compact_verify="--q4-compact-verify" in sys.argv)).encode())
                 def do_POST(self):

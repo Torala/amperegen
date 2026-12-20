@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -15,7 +16,6 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 namespace amperegen {
@@ -155,7 +155,9 @@ class SafetensorsTest : public ::testing::Test {
 protected:
     void SetUp() override {
         static std::atomic<uint64_t> counter{0};
-        std::string dir_name = "amperegen_gtest_st_" + std::to_string(getpid()) + "_" +
+        auto ts = static_cast<uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        std::string dir_name = "amperegen_gtest_st_" + std::to_string(ts) + "_" +
                                std::to_string(counter.fetch_add(1));
         tmp_dir_ = std::filesystem::temp_directory_path() / dir_name;
         std::filesystem::create_directories(tmp_dir_);

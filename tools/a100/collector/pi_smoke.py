@@ -25,7 +25,7 @@ def run(name, folder, cmd, env, adapter, card, index):
     args = cmd + ['--host', '127.0.0.1', '--port', str(port), '--served-model-name', MODEL,
                   '--context-length', '4096', '--chunked-prefill-size', '1024', '--max-running-requests', '1',
                   '--kv-pool-gb', '1', '--no-spec', '--no-prefix-cache', '--no-auto-truncate',
-                  '--dense-fp8', 'off', '--ple-offload', 'cpu', '--embed-offload', 'gpu']
+                  '--vision', 'off', '--dense-fp8', 'off', '--ple-offload', 'cpu', '--embed-offload', 'gpu']
     if name == 'pi':
         args += adapter
     save(folder/'command.json', args)
@@ -47,7 +47,7 @@ def run(name, folder, cmd, env, adapter, card, index):
 
         info = request('/get_server_info')
         save(folder/'server.json', info)
-        expect(info['served_model_name'] == MODEL and info['speculative_algorithm'] == 'NONE' and
+        expect(info['vision'] is False and info['served_model_name'] == MODEL and info['speculative_algorithm'] == 'NONE' and
                info['lora_projections'] == (40 if name == 'pi' else 0) and
                info['lora_scale'] == (1 if name == 'pi' else 0), '服务配置不匹配')
         if name == 'pi':

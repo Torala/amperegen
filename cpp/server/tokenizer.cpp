@@ -1025,7 +1025,7 @@ NativeTokenizer::NativeTokenizer(NativeTokenizer&&) noexcept = default;
 NativeTokenizer& NativeTokenizer::operator=(NativeTokenizer&&) noexcept = default;
 
 bool NativeTokenizer::load_from_model_dir(const std::string& model_dir, std::string* err_out) {
-    std::string sep = (!model_dir.empty() && model_dir.back() == '/') ? "" : "/";
+    std::string sep = (!model_dir.empty() && (model_dir.back() == '/' || model_dir.back() == '\\')) ? "" : "/";
     std::string base = model_dir + sep;
     std::string tok_data;
     if (!read_file_all(base + "tokenizer.json", tok_data)) {
@@ -1323,6 +1323,9 @@ ChatRenderResult NativeTokenizer::render_chat(
     constexpr std::string_view kSysEnd = "<|im_end|>\n";
     constexpr std::string_view kInkSysStart = "<|message_system|>";
     constexpr std::string_view kInkEnd = "<|end_message|>";
+    constexpr std::string_view kMuseBos = "<|begin_of_text|>";
+    constexpr std::string_view kMuseSysStart = "<|start|>system<|message|>";
+    constexpr std::string_view kMuseEot = "<|eot|>";
     if (res.rendered_text.compare(0, kSysStart.size(), kSysStart) == 0) {
         // Capture all consecutive leading <|im_start|>system\n...<|im_end|>\n blocks
         // (covers both Qwen3 single system block and Qwen4 effort+tools + user system blocks).
@@ -1354,6 +1357,24 @@ ChatRenderResult NativeTokenizer::render_chat(
             if (sys_ids.size() >= 256 && sys_ids.size() < res.token_ids.size() &&
                 std::equal(sys_ids.begin(), sys_ids.end(), res.token_ids.begin())) {
                 res.sys_prefix_len = static_cast<int>(sys_ids.size());
+            }
+        }
+    } else {
+        // Muse Glimmer leading [<|begin_of_text|>]<|start|>system<|message|>...<|eot|> block
+        size_t pos = 0;
+        if (res.rendered_text.compare(0, kMuseBos.size(), kMuseBos) == 0) {
+            pos = kMuseBos.size();
+        }
+        if (res.rendered_text.compare(pos, kMuseSysStart.size(), kMuseSysStart) == 0) {
+            size_t end_idx = res.rendered_text.find(kMuseEot, pos);
+            if (end_idx != std::string::npos) {
+                pos = end_idx + kMuseEot.size();
+                std::string_view sys_str(res.rendered_text.data(), pos);
+                auto sys_ids = impl_->encode(sys_str, false);
+                if (sys_ids.size() >= 256 && sys_ids.size() < res.token_ids.size() &&
+                    std::equal(sys_ids.begin(), sys_ids.end(), res.token_ids.begin())) {
+                    res.sys_prefix_len = static_cast<int>(sys_ids.size());
+                }
             }
         }
     }

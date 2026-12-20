@@ -47,6 +47,7 @@ int main(int argc, char** argv) {
         else if (a == "--chunked-prefill-size" && i + 1 < argc) { cfg.chunked_prefill_size = atoi(argv[++i]); cfg.explicit_chunk_size = true; }
         else if (a == "--block-size" && i + 1 < argc) { cfg.block_size = atoi(argv[++i]); cfg.explicit_block_size = true; }
         else if (a == "--ple-offload" && i + 1 < argc) cfg.ple_offload = argv[++i];
+        else if (a == "--muse-nvfp4-dequant") cfg.muse_nvfp4_bf16_dequant = true;
         else if (a == "--embed-offload" && i + 1 < argc) cfg.embed_offload = argv[++i];
         else if (a == "--check-lora") check_lora = true;
         else if (a == "--lora-path") {
@@ -72,6 +73,15 @@ int main(int argc, char** argv) {
                 cfg.dense_fp8 = "on";
             }
         }
+        else if (a == "--vision") {
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                cfg.vision_mode = argv[++i];
+            } else {
+                cfg.vision_mode = "on";
+            }
+        }
+        else if (a == "--no-vision") cfg.vision_mode = "off";
+        else if (a == "--vision-max-pixels" && i + 1 < argc) cfg.vision_max_pixels = atoi(argv[++i]);
         else if (a == "--kv-pool-gb" && i + 1 < argc) {
             std::string v = argv[++i];
             if (v == "auto" || atof(v.c_str()) <= 0.0) {
@@ -94,10 +104,10 @@ int main(int argc, char** argv) {
         else if (a == "--trace-generated-ids") cfg.trace_generated_ids = true;
         else if (a == "--no-auto-truncate") cfg.allow_auto_truncate = false;
         else if (a == "-h" || a == "--help") {
-            printf("amperegen — Bare-metal C++20/CUDA inference engine (sm_80+: Qwen4-35B-A3B-NVFP4, Qwen3.8-27B + DFlash2, Inkling-2-Mini)\n"
+            printf("amperegen — Bare-metal C++20/CUDA inference engine (sm_80+: Qwen4-35B-A3B-NVFP4, Muse-Glimmer-1.5-30B, Qwen3.8-27B + DFlash2, Inkling-2-Mini)\n"
                    "Options:\n"
-                   "  --model-path PATH           Target checkpoint (auto-detects Qwen4, Inkling-2-Mini, or Qwen3.8; default: %s)\n"
-                   "  --draft-path PATH           DFlash2 draft checkpoint (Qwen3.8 default: %s; optional for Qwen4 to use DFlash2 instead of MTP)\n"
+                   "  --model-path PATH           Target checkpoint (auto-detects Muse-Glimmer-1.5, Qwen4, Inkling-2-Mini, or Qwen3.8; default: %s)\n"
+                   "  --draft-path PATH           DFlash2 draft checkpoint (Qwen3.8 default: %s; optional for Qwen4 / Muse-Glimmer-1.5)\n"
                    "  --served-model-name NAME    Model name in API (default: basename of --model-path)\n"
                    "  --weight-backend ID         Curated Qwen3.8 weight plugin: auto | %s (default: auto)\n"
                    "  --ple-offload MODE          Qwen4 PLE n-gram table placement: auto | gpu | cpu (default: auto; GPU on >=56GB, pinned host on <56GB)\n"
@@ -106,13 +116,17 @@ int main(int argc, char** argv) {
                    "  --lora-scale X              Multiply alpha/r by X (default 1)\n"
                    "  --check-lora                CPU merge check only, no inference\n"
                    "  --dense-fp8 [MODE]          Qwen4 load-time FP8 E4M3 dense linears: auto | on | full | off (default: auto = on for <28GB GPUs)\n"
+                   "  --muse-nvfp4-dequant        MuseGlimmer NVFP4: force host BF16 dequant fallback instead of packed NVFP4\n"
+                   "  --vision [MODE]             ViT vision encoder (Qwen4 ~0.89 GB, MuseGlimmer ~1.75 GB): auto | on | off (default: auto = on on >=26GB GPUs)\n"
+                   "  --no-vision                 Disable vision encoder\n"
+                   "  --vision-max-pixels N       Max resized pixels per image (default: 4194304 = 2048x2048)\n"
                    "  --list-weight-backends      List compiled curated weight plugins and exit\n"
                    "  --list-gpus                 List identified CUDA GPUs and exit\n"
                    "  --host HOST --port PORT     Bind address (default: 0.0.0.0:8000)\n"
                    "  --context-length N          Max sequence length (default: 200000)\n"
                    "  --max-running-requests N    Max concurrent requests (default: 16 on >=48GB, 4 on <48GB)\n"
                    "  --chunked-prefill-size N    Prefill chunk size (default: 8192 on >=48GB, 2048 on <48GB)\n"
-                   "  --block-size N              Speculative block size (Qwen4 MTP: 2..8 default 4; Qwen4/Qwen3.8 DFlash2 & Inkling2: 2..8 default 8)\n"
+                   "  --block-size N              Speculative block size (Qwen4 MTP: 2..8 default 4; Qwen4/Qwen3.8/Inkling2: 2..8; MuseGlimmer DFlash2: 2..16 default 16)\n"
                    "  --kv-pool-gb GB|auto        FP8 KV cache pool size in GB (supports decimals or 'auto'; default: 18 on >=48GB, auto on <48GB)\n"
                    "  --prefix-cache-slots N      Hybrid prefix cache slots in VRAM (default: 24 on >=48GB, 4 on <48GB, 0=off)\n"
                    "  --q4-compact-verify         Experimental Qwen4 greedy blocks at B=2/3/4 capped at 4/2/2\n"
@@ -134,8 +148,8 @@ int main(int argc, char** argv) {
     }
     if (!explicit_served_name) {
         std::string p = cfg.model_dir;
-        while (p.size() > 1 && p.back() == '/') p.pop_back();
-        size_t sl = p.find_last_of('/');
+        while (p.size() > 1 && (p.back() == '/' || p.back() == '\\')) p.pop_back();
+        size_t sl = p.find_last_of("/\\");
         std::string base = (sl == std::string::npos) ? p : p.substr(sl + 1);
         if (!base.empty() && base != "." && base != "..") {
             cfg.served_model_name = base;

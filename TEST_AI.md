@@ -46,7 +46,7 @@ rt="$bundle/runtime"
 if [ ! -d "$rt" ]; then rt="$PWD/a100/.runtime"; fi
 CUDA_VISIBLE_DEVICES="$gpu" LD_LIBRARY_PATH="$rt/lib/amperegen" build/sm80/amperegen \
   --model-path "$bundle/03-models/Qwen4-35B-A3B-NVFP4" --host 127.0.0.1 --port 18081 \
-  --ple-offload cpu --embed-offload gpu --dense-fp8 off --no-spec --no-prefix-cache \
+  --vision off --ple-offload cpu --embed-offload gpu --dense-fp8 off --no-spec --no-prefix-cache \
   --context-length 4096 --chunked-prefill-size 1024 --max-running-requests 1 --kv-pool-gb 1 \
   --lora-path "$PWD/adapters/pi" --lora-scale 1
 ~~~
