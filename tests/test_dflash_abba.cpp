@@ -73,8 +73,9 @@ TEST(Qwen4Policy, DefaultCompactPolicyKeepsSingleRequestWidth) {
     for (int block : {2,4,6,8}) {
         EXPECT_EQ(amperegen::q4_verify_width(block,1,amperegen::q4_compact_verify_default,true,amperegen::q4_compact_verify_default_max_batch), block);
         EXPECT_EQ(amperegen::q4_verify_width(block,2,amperegen::q4_compact_verify_default,true,amperegen::q4_compact_verify_default_max_batch), std::min(block,4));
-        EXPECT_EQ(amperegen::q4_verify_width(block,4,amperegen::q4_compact_verify_default,true,amperegen::q4_compact_verify_default_max_batch), block);
-        EXPECT_EQ(amperegen::q4_verify_width(block,4,true,true,4), std::min(block,2));
+        EXPECT_EQ(amperegen::q4_verify_width(block,4,amperegen::q4_compact_verify_default,true,amperegen::q4_compact_verify_default_max_batch), std::min(block,2));
+        EXPECT_EQ(amperegen::q4_verify_width(block,5,amperegen::q4_compact_verify_default,true,amperegen::q4_compact_verify_default_max_batch), block);
+        EXPECT_EQ(amperegen::q4_verify_width(block,8,true,true,8), std::min(block,2));
     }
 }
 

@@ -17,12 +17,18 @@ MODES = {"q1": ("NONE",0), "b8": ("DFLASH",8), "b6": ("DFLASH",6),
          "b4": ("DFLASH",4), "mtp4": ("QWEN4_MTP",4)}
 
 
-def launch(rt, model, draft, name, port):
+def launch(rt, model, draft, name, port, profile="diag"):
     algorithm, block = MODES[name]
-    args = [str(rt/"bin/amperegen"), "--model-path", str(model), "--served-model-name", MODEL,
-            "--host", "127.0.0.1", "--port", str(port), "--ple-offload", "cpu", "--dense-fp8", "off",
-            "--context-length", "32768", "--max-running-requests", "4", "--kv-pool-gb", "4",
-            "--chunked-prefill-size", "2048", "--prefix-cache-slots", "4", "--no-auto-truncate"]
+    if profile == "prod":
+        args = [str(rt/"bin/amperegen"), "--model-path", str(model), "--served-model-name", MODEL,
+                "--host", "127.0.0.1", "--port", str(port), "--ple-offload", "cpu", "--dense-fp8", "on",
+                "--context-length", "1048576", "--max-running-requests", "8", "--kv-pool-gb", "12",
+                "--chunked-prefill-size", "4096", "--prefix-cache-slots", "4", "--no-auto-truncate"]
+    else:
+        args = [str(rt/"bin/amperegen"), "--model-path", str(model), "--served-model-name", MODEL,
+                "--host", "127.0.0.1", "--port", str(port), "--ple-offload", "cpu", "--dense-fp8", "off",
+                "--context-length", "32768", "--max-running-requests", "4", "--kv-pool-gb", "4",
+                "--chunked-prefill-size", "2048", "--prefix-cache-slots", "4", "--no-auto-truncate"]
     if algorithm == "DFLASH":
         args += ["--draft-path", str(draft)]
     return args + (["--block-size", str(block)] if block else ["--no-spec"])
@@ -40,14 +46,16 @@ def owns_port(pid, port):
         return False
 
 
-def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=()):
+def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=(), profile="diag", trace_ids=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    args = launch(rt, model, draft, name, port)
+    args = launch(rt, model, draft, name, port, profile=profile)
     if binary:
         args[0] = str(binary)
-        args.extend(["--trace-generated-ids", "--vision", "off", *flags])
+        if trace_ids:
+            args.append("--trace-generated-ids")
+        args.extend(["--vision", "off", *flags])
     save(out/"command.json", args)
     url = f"http://127.0.0.1:{port}"
     opener = build_opener(ProxyHandler({}))
@@ -66,14 +74,16 @@ def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=(
         info = json.loads(get("/get_server_info"))
         save(out/"server-start.json", info)
         if binary:
-            expect(info.get("vision") is False and info.get("trace_generated_ids") is True and
+            expect(info.get("vision") is False and info.get("trace_generated_ids") is bool(trace_ids) and
                    info.get("q4_compact_verify") == ("--q4-full-verify" not in flags) and
-                   info.get("q4_compact_verify_max_batch") == (0 if "--q4-full-verify" in flags else 4 if "--q4-compact-verify" in flags else 2) and
+                   info.get("q4_compact_verify_max_batch") == (0 if "--q4-full-verify" in flags else 8 if "--q4-compact-verify" in flags else 4) and
                    info.get("q4_w13_bn16") == ("--q4-w13-bn16" in flags), "开发版诊断参数不符")
         ready = round(time.monotonic()-start, 3)
+        expected_ctx = 1048576 if profile == "prod" else 32768
+        expected_max_req = 8 if profile == "prod" else 4
         expect((info["speculative_algorithm"], info["speculative_num_draft_tokens"]) == MODES[name]
-               and info["served_model_name"] == MODEL and info["context_length"] == 32768
-               and info["max_running_requests"] == 4, "服务实际参数不匹配")
+               and info["served_model_name"] == MODEL and info["context_length"] == expected_ctx
+               and info["max_running_requests"] == expected_max_req, "服务实际参数不匹配")
         (out/"metrics-before.txt").write_text(get("/metrics"))
         client = OpenAIClient(url, MODEL, thinking="off", temperature=0.0, seed=42, timeout=300)
         client.generate("Count from 1 to 20.", 24)
@@ -96,7 +106,7 @@ def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=(
                         row.pop(field, None)
                     row.update(case=label, trial=rep, worker=k, concurrency=c, warmup=warmup,
                                prompt_sha256=hashlib.sha256(prompts[k].encode()).hexdigest())
-                    if binary:
+                    if binary and trace_ids:
                         ids = row.get("generated_ids")
                         expect(isinstance(ids,list) and len(ids)==row["completion_tokens"] and
                                all(type(i) is int and i>=0 for i in ids), "缺失或无效的生成 ID")
