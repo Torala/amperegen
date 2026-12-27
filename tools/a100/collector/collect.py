@@ -31,11 +31,21 @@ RETEST = {
     "http-b8-repeat": ("b8", True, ("--q4-full-verify",), "http-b8"),
     "http-q1-repeat": ("q1", True, (), None),
 }
+# Production-aligned benchmark (ctx=1M, max_running=8, kv=12, chunked=4096, dense-fp8=on, trace off)
+PROD = {
+    "prod-stock-b8": ("b8", False, (), None),
+    "prod-dev-default-b8": ("b8", True, (), "prod-stock-b8"),
+    "prod-dev-compact8-b8": ("b8", True, ("--q4-compact-verify",), "prod-stock-b8"),
+    "prod-dev-mtp4": ("mtp4", True, (), "prod-stock-b8"),
+    "prod-dev-mtp4-compact8": ("mtp4", True, ("--q4-compact-verify",), "prod-dev-mtp4"),
+}
 
 
 def stages(mode):
     if mode=="retest":
         return list(RETEST)
+    if mode=="prod":
+        return list(PROD)
     names = []
     if mode in ("core","all"):
         names += ["prefill","step-b8","step-b6","step-b4","fast"]
@@ -170,7 +180,7 @@ def collect(args, out, summary):
     expect("prompt_lengths=" in plan, "探针预演失败")
     print(plan.strip(),flush=True)
     summary["planned"] = stages(args.mode)
-    if args.mode in ("plan", "retest"):
+    if args.mode in ("plan", "retest", "prod"):
         expect(DEV.is_file() and os.access(DEV, os.X_OK), "请从新版完整测试包运行")
         summary["inputs"]["dev_sha256"] = digest(DEV)
         print("开发版 SHA256",summary["inputs"]["dev_sha256"],flush=True)
@@ -199,17 +209,21 @@ def collect(args, out, summary):
         expect(fresh["uuid"] == card["uuid"], "GPU 编号发生变化")
         start = time.monotonic()
         with monitor(directory, card["uuid"], args.gpu) as stats:
-            if args.mode=="retest":
-                arm,dev,flags,control = RETEST[name]
-                data = serve(rt,model,draft,arm,directory,env,args.rounds,False,DEV if dev else None,flags)
+            if args.mode in ("retest", "prod"):
+                table_map = PROD if args.mode == "prod" else RETEST
+                arm,dev,flags,control = table_map[name]
+                profile = "prod" if args.mode == "prod" else "diag"
+                data = serve(rt,model,draft,arm,directory,env,args.rounds,False,DEV if dev else None,flags,
+                             profile=profile, trace_ids=args.trace_ids)
                 data["binary"] = "dev" if dev else "stock"
-                for ref in ("http-q1",control):
+                base_ref = "prod-stock-b8" if args.mode == "prod" else "http-q1"
+                for ref in (base_ref, control):
                     if not ref or ref==name:
                         continue
-                    trace = dev and RETEST[ref][1]
+                    trace = args.trace_ids and dev and table_map[ref][1]
                     diffs = compare(out/ref/"requests.jsonl",directory/"requests.jsonl",trace=trace,
                                     report=directory/f"diff-vs-{ref}.json", rounds=args.rounds)
-                    data["comparison" if ref=="http-q1" else "control"]=diffs
+                    data["comparison" if ref==base_ref else "control"]=diffs
                     if any(v["different"] for v in diffs.values()):
                         summary["warnings"].append(f"{name} 与 {ref} 输出有差异，见该阶段 diff-vs-{ref}.json")
             elif name.startswith("http-"):
@@ -240,10 +254,11 @@ def collect(args, out, summary):
 def main():
     parser = argparse.ArgumentParser(description="AmpereGen v0.3.2 单卡采集。默认仅预演。")
     parser.add_argument("bundle",type=Path,help="原始离线包根目录")
-    parser.add_argument("--mode",choices=["plan","retest","core","slow","http","all"],default="plan")
+    parser.add_argument("--mode",choices=["plan","retest","prod","core","slow","http","all"],default="plan")
     parser.add_argument("--gpu",type=int,default=0)
     parser.add_argument("--visits",type=Path,default=ROOT/"probe/tools/a100/visits.txt")
     parser.add_argument("--rounds",type=int,default=6,help="HTTP 每档并发的正式轮数")
+    parser.add_argument("--trace-ids",action="store_true",help="开启 --trace-generated-ids（默认关闭，仅排错时开启）")
     parser.add_argument("--full-hash",action="store_true",help="额外校验全部模型权重的 SHA-256")
     parser.add_argument("--output",type=Path,default=ROOT/"results")
     args = parser.parse_args()

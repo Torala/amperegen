@@ -119,7 +119,8 @@ def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=(
                     requests.extend(responses)
                     batches.append(dict(case=label, trial=rep, concurrency=c, wall_s=elapsed,
                                         total_tps=sum(r["completion_tokens"] for r in responses)/elapsed))
-            for c in (1,2,4):
+            concurrencies = (1, 2, 4, 8) if profile == "prod" else (1, 2, 4)
+            for c in concurrencies:
                 for r in range(-1, rounds):
                     prompts = [cal.build_prompt_for_target_tokens(1024, 5000+100*c+10*r+i,
                                f"batch-{c}-{r}-{i}") for i in range(c)]
