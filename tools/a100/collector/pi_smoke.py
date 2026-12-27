@@ -106,6 +106,7 @@ def main():
                 expect(card['uuid'] == summary['gpu']['uuid'], 'GPU 已改变')
             summary['gpu'] = card
             mem = memory()
+            expect(mem['MemTotal_KiB'] >= 128*1024**2, '目标服务器物理内存不足 128 GiB')
             expect(mem['MemAvailable_KiB'] >= 24*1024**2, '主机可用内存不足 24 GiB')
             if mem.get('memory.max', '').isdigit():
                 expect(int(mem['memory.max'])-int(mem['memory.current']) >= 24*1024**3, '容器剩余内存不足')

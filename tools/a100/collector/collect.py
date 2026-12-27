@@ -23,12 +23,12 @@ RETEST = {
     "http-q1": ("q1", True, (), None),
     "http-stock-q1": ("q1", False, (), None),
     "http-stock-b8": ("b8", False, (), "http-stock-q1"),
-    "http-b8": ("b8", True, (), "http-stock-b8"),
+    "http-b8": ("b8", True, ("--q4-full-verify",), "http-stock-b8"),
     "http-bn16": ("b8", True, ("--q4-w13-bn16",), "http-b8"),
     "http-compact": ("b8", True, ("--q4-compact-verify",), "http-b8"),
-    "http-mtp4": ("mtp4", True, (), None),
+    "http-mtp4": ("mtp4", True, ("--q4-full-verify",), None),
     "http-mtp4-compact": ("mtp4", True, ("--q4-compact-verify",), "http-mtp4"),
-    "http-b8-repeat": ("b8", True, (), "http-b8"),
+    "http-b8-repeat": ("b8", True, ("--q4-full-verify",), "http-b8"),
     "http-q1-repeat": ("q1", True, (), None),
 }
 
@@ -181,6 +181,8 @@ def collect(args, out, summary):
     summary["host"] = inventory(out, card)
     env["CUDA_VISIBLE_DEVICES"] = card["uuid"]
     available = summary["host"]["memory"]
+    expect(available.get("MemTotal_KiB",0) >= 128*1024*1024,
+           "目标服务器物理内存不足 128 GiB")
     expect(available.get("MemAvailable_KiB",0) >= 24*1024*1024,
            "主机可用内存不足 24 GiB，PLE 表约需 20.5 GB 锁页内存")
     limit = available.get("memory.max","max")

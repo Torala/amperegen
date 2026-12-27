@@ -128,7 +128,7 @@ class CollectorTests(unittest.TestCase):
         cfg = Namespace(bundle=self.root,visits=self.root,full_hash=False,gpu=0,rounds=1,mode="all")
         summary = dict(status="test",warnings=[],phases={})
         with patch.multiple(collect, verify=lambda *a:(self.root,{}), run_probe=fake_probe,
-                            gpu=lambda *a:card, inventory=lambda *a:dict(gpu=card,memory={"MemAvailable_KiB":30000000}),
+                            gpu=lambda *a:card, inventory=lambda *a:dict(gpu=card,memory={"MemTotal_KiB":256*1024*1024,"MemAvailable_KiB":30000000}),
                             monitor=simulate, serve=web, compare=lambda *a:{}), patch("time.sleep"), patch.dict(os.environ):
             collect.collect(cfg,self.root,summary)
         self.assertEqual(len(summary["phases"]),11)
@@ -158,7 +158,7 @@ class CollectorTests(unittest.TestCase):
         cfg=Namespace(bundle=self.root,visits=self.root,full_hash=False,gpu=0,rounds=1,mode="retest")
         summary=dict(status="test",warnings=[],phases={},mode="retest")
         with patch.multiple(collect, DEV=dev, verify=lambda *a:(self.root,{}), run_probe=lambda *a:"prompt_lengths=1",
-                            gpu=lambda *a:card, inventory=lambda *a:dict(gpu=card,memory={"MemAvailable_KiB":30000000}),
+                            gpu=lambda *a:card, inventory=lambda *a:dict(gpu=card,memory={"MemTotal_KiB":256*1024*1024,"MemAvailable_KiB":30000000}),
                             monitor=simulate,serve=serve_fixture),patch("time.sleep"),patch.dict(os.environ):
             collect.collect(cfg,self.root,summary)
         self.assertEqual(len(summary["phases"]),10)
@@ -201,7 +201,8 @@ class CollectorTests(unittest.TestCase):
                         served_model_name=arg("--served-model-name"),context_length=32768,max_running_requests=4,
                         vision=arg("--vision") != "off" if "--vision" in sys.argv else True,
                         trace_generated_ids="--trace-generated-ids" in sys.argv,
-                        q4_w13_bn16="--q4-w13-bn16" in sys.argv,q4_compact_verify="--q4-compact-verify" in sys.argv)).encode())
+                        q4_w13_bn16="--q4-w13-bn16" in sys.argv,q4_compact_verify="--q4-full-verify" not in sys.argv,
+                        q4_compact_verify_max_batch=0 if "--q4-full-verify" in sys.argv else 4 if "--q4-compact-verify" in sys.argv else 2)).encode())
                 def do_POST(self):
                     body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                     self.send_response(200)

@@ -99,7 +99,8 @@ int main(int argc, char** argv) {
         else if (a == "--draft-bf16") cfg.draft_fp8 = false;
         else if (a == "--bf16-lm-draft") cfg.fp8_lm_draft = false;
         else if (a == "--no-cuda-graph") cfg.enable_cuda_graph = false;
-        else if (a == "--q4-compact-verify") cfg.q4_compact_verify = true;
+        else if (a == "--q4-compact-verify") { cfg.q4_compact_verify = true; cfg.q4_compact_verify_max_batch = 4; }
+        else if (a == "--q4-full-verify") { cfg.q4_compact_verify = false; cfg.q4_compact_verify_max_batch = 0; }
         else if (a == "--q4-w13-bn16") cfg.q4_narrow_w13 = true;
         else if (a == "--trace-generated-ids") cfg.trace_generated_ids = true;
         else if (a == "--no-auto-truncate") cfg.allow_auto_truncate = false;
@@ -129,7 +130,8 @@ int main(int argc, char** argv) {
                    "  --block-size N              Speculative block size (Qwen4 MTP: 2..8 default 4; Qwen4/Qwen3.8/Inkling2: 2..8; MuseGlimmer DFlash2: 2..16 default 16)\n"
                    "  --kv-pool-gb GB|auto        FP8 KV cache pool size in GB (supports decimals or 'auto'; default: 18 on >=48GB, auto on <48GB)\n"
                    "  --prefix-cache-slots N      Hybrid prefix cache slots in VRAM (default: 24 on >=48GB, 4 on <48GB, 0=off)\n"
-                   "  --q4-compact-verify         Experimental Qwen4 greedy blocks at B=2/3/4 capped at 4/2/2\n"
+                   "  --q4-compact-verify         Enable compact Qwen4 greedy verify at B=2/3/4 (default only B=2)\n"
+                   "  --q4-full-verify            Keep the configured Qwen4 verify width at every batch size\n"
                    "  --q4-w13-bn16              Test 128-thread Qwen4 small-batch grouped MoE W13\n"
                    "  --trace-generated-ids       Loopback-only diagnostic output in stream usage\n"
                    "  --no-spec                   Disable speculative decoding\n"

@@ -74,6 +74,8 @@ curl http://127.0.0.1:8000/v1/chat/completions \
   -d '{"model":"Qwen4-35B-A3B-NVFP4","messages":[{"role":"user","content":"Hello!"}],"stream":true}'
 ```
 
+前缀缓存命中数会出现在非流式响应的 `usage.prompt_tokens_details.cached_tokens`。流式请求设置 `stream_options.include_usage=true` 后，最终 usage chunk 也会带此字段。服务端 stderr 会为每个完成请求输出 `[cache]` JSON 行，含 `request_id`、`prompt_tokens`、`cached_tokens`、`cache_hit_tokens_ratio` 和 `cache_hit`，网关可以按行解析，无需扫描普通文本日志。缓存命中率是本请求复用的输入 token 数除以输入 token 数。
+
 See [INSTALL.md](INSTALL.md) for source builds (Linux, Fedora 44, Windows/RTX Spark), per-GPU recipes (3090, 4090, 5090, CMP 170HX, A100/PRO 6000), systemd units, and coding agent setup.
 
 ## Supported Models
@@ -94,6 +96,8 @@ Model family and quantization format are auto-detected from `--model-path`:
 - [AGENTS.md](AGENTS.md) - Quick reference for AI agents installing, developing, testing, and benchmarking
 - [docs/BENCHMARK.md](docs/BENCHMARK.md) - Full multi-GPU and multi-engine benchmark tables
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - Custom CUDA kernel and serving architecture
+- [docs/A100-优化方向与缓存命中.md](docs/A100-优化方向与缓存命中.md) - A100 测量结论、候选优化和缓存命中接口
+- [docs/HiCache-主机内存KV分层设计.md](docs/HiCache-主机内存KV分层设计.md) - 使用主存扩展 prefix KV 缓存的分层设计
 
 ## License
 

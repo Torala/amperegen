@@ -1026,6 +1026,11 @@ void Scheduler::finish_request(const std::shared_ptr<Request>& req, const std::s
             gen_toks, tg_sec, tg_tps,
             acc_len, acc_rate * 100.0,
             ttft, kv_pct);
+    fprintf(stderr,
+            "[cache] {\"event\":\"request_complete\",\"request_id\":%llu,\"cache_type\":\"hybrid_prefix\",\"prompt_tokens\":%d,\"cached_tokens\":%d,\"cache_hit_tokens_ratio\":%.6f,\"cache_hit\":%s}\n",
+            (unsigned long long)req->id, prompt_toks, req->cached_tokens,
+            prompt_toks > 0 ? (double)req->cached_tokens / (double)prompt_toks : 0.0,
+            req->cached_tokens > 0 ? "true" : "false");
     fflush(stderr);
 
     req->push_finish(reason);
@@ -1548,7 +1553,7 @@ void Scheduler::step_decode_batch(const std::vector<std::shared_ptr<Request>>& b
             : (is_inkling2() ? enable_inkling2_mtp_ : cfg.enable_dflash));
     int q_len = run_spec ? cfg.block_size : 1;
     if (is_qwen4() && run_spec) {
-        q_len = q4_verify_width(q_len, B, cfg.q4_compact_verify, all_greedy);
+        q_len = q4_verify_width(q_len, B, cfg.q4_compact_verify, all_greedy, cfg.q4_compact_verify_max_batch);
     }
 
     // Ensure KV blocks for q_len tokens for every request in batch

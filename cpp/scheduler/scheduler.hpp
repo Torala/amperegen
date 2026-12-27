@@ -8,6 +8,7 @@
 #include "model/qwen4_model.hpp"
 #include "model/qwen4_mtp.hpp"
 #include "model/qwen4_vision.hpp"
+#include "scheduler/qwen4_policy.hpp"
 #include "vision/muse_glimmer_image_processor.hpp"
 #include "vision/qwen4_image_processor.hpp"
 
@@ -138,7 +139,10 @@ struct EngineConfig {
     bool enable_cuda_graph = true;
     std::string lora_path;
     float lora_scale = 1.f;
-    bool q4_compact_verify = false;
+    // A100 retests show higher aggregate throughput for greedy Qwen4 batches
+    // of 2-4. Keep a CLI opt-out for full-width verification.
+    bool q4_compact_verify = q4_compact_verify_default;
+    int q4_compact_verify_max_batch = q4_compact_verify_default_max_batch;
     bool q4_narrow_w13 = false;
     bool trace_generated_ids = false;
     size_t kv_pool_bytes = 18ULL * 1024 * 1024 * 1024; // ~589K FP8 KV tokens on 64GB (auto-sized on <48GB)

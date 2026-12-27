@@ -526,6 +526,7 @@ void HttpServer::handle_server_info(SocketFd fd) {
     resp["lora_projections"] = sched_.cfg.lora_path.empty() ? 0 : 40;
     resp["lora_scale"] = sched_.cfg.lora_path.empty() ? 0. : double(sched_.cfg.lora_scale);
     resp["q4_compact_verify"] = sched_.cfg.q4_compact_verify;
+    resp["q4_compact_verify_max_batch"] = sched_.cfg.q4_compact_verify_max_batch;
     resp["q4_w13_bn16"] = sched_.cfg.q4_narrow_w13;
     resp["trace_generated_ids"] = sched_.cfg.trace_generated_ids;
     resp["max_running_requests"] = sched_.cfg.max_running_requests;
@@ -1070,6 +1071,9 @@ void HttpServer::handle_completions(SocketFd fd, const std::string& body, bool i
             u["prompt_tokens"] = prompt_tokens;
             u["completion_tokens"] = (int)all_ids.size();
             u["total_tokens"] = prompt_tokens + (int)all_ids.size();
+            Json prompt_details;
+            prompt_details["cached_tokens"] = req->cached_tokens;
+            u["prompt_tokens_details"] = std::move(prompt_details);
             if (sched_.cfg.trace_generated_ids) {
                 Json::Array ids;
                 ids.reserve(all_ids.size());
@@ -1202,6 +1206,9 @@ void HttpServer::handle_completions(SocketFd fd, const std::string& body, bool i
         u["prompt_tokens"] = prompt_tokens;
         u["completion_tokens"] = (int)all_ids.size();
         u["total_tokens"] = prompt_tokens + (int)all_ids.size();
+        Json prompt_details;
+        prompt_details["cached_tokens"] = req->cached_tokens;
+        u["prompt_tokens_details"] = std::move(prompt_details);
         resp["usage"] = std::move(u);
 
         send_response(fd, 200, "OK", "application/json", resp.dump());

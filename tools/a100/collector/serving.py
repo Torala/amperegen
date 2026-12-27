@@ -67,7 +67,8 @@ def serve(rt, model, draft, name, out, env, rounds, depths, binary=None, flags=(
         save(out/"server-start.json", info)
         if binary:
             expect(info.get("vision") is False and info.get("trace_generated_ids") is True and
-                   info.get("q4_compact_verify") == ("--q4-compact-verify" in flags) and
+                   info.get("q4_compact_verify") == ("--q4-full-verify" not in flags) and
+                   info.get("q4_compact_verify_max_batch") == (0 if "--q4-full-verify" in flags else 4 if "--q4-compact-verify" in flags else 2) and
                    info.get("q4_w13_bn16") == ("--q4-w13-bn16" in flags), "开发版诊断参数不符")
         ready = round(time.monotonic()-start, 3)
         expect((info["speculative_algorithm"], info["speculative_num_draft_tokens"]) == MODES[name]
